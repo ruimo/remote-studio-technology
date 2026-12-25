@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="174" viewBox="0 0 800 174" role="img" aria-labelledby="title description">
+  <title id="title">A Typical Sequencer-to-DAW Connection</title>
+  <desc id="description">The PC sequencer sends MIDI via USB to the first interface. A MIDI cable connects its output to the second interface's input. The second interface sends MIDI via USB to the DAW on the Mac.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#296093"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="172" rx="16" fill="#f5f8fc" stroke="#b9c9db"/>
+  <g stroke="#9bb2cd">
+    <rect x="24" y="63" width="144" height="86" rx="10" fill="#e1edfa"/>
+    <rect x="230" y="63" width="124" height="86" rx="10" fill="#fff"/>
+    <rect x="446" y="63" width="124" height="86" rx="10" fill="#fff"/>
+    <rect x="632" y="63" width="144" height="86" rx="10" fill="#e1edfa"/>
+  </g>
+  <g fill="none" stroke="#296093" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M168 106H229"/>
+    <path d="M354 106H445"/>
+    <path d="M570 106H631"/>
+  </g>
+
+  <g font-family="system-ui, sans-serif" text-anchor="middle">
+    <text x="400" y="36" fill="#142d47" font-size="20" font-weight="700">A Typical Sequencer-to-DAW Connection</text>
+    <g fill="#142d47" font-size="16" font-weight="700">
+      <text x="96" y="102">Sequencer</text>
+      <text x="292" y="98">USB MIDI</text>
+      <text x="508" y="98">USB MIDI</text>
+      <text x="704" y="102">DAW</text>
+    </g>
+    <g fill="#385370" font-size="14">
+      <text x="96" y="125">PC</text>
+      <text x="292" y="118">Interface</text>
+      <text x="508" y="118">Interface</text>
+      <text x="704" y="125">Mac</text>
+    </g>
+    <g fill="#244d77" font-size="13">
+      <text x="199" y="94">USB</text>
+      <text x="400" y="94">MIDI cable</text>
+      <text x="601" y="94">USB</text>
+    </g>
+  </g>
+</svg>
