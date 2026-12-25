@@ -2,6 +2,8 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+pub mod binary;
+
 const PROTOCOL_NAME: &str = "REMOTE-STUDIO";
 const PROTOCOL_VERSION: u32 = 2;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

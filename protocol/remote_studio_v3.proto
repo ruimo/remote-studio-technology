@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package remote_studio.v3;
+
+// Each TCP frame contains exactly one of these messages.
+message Frame {
+  oneof message {
+    Hello hello = 1;
+    Play play = 2;
+    RunId playing = 3;
+    RunId ping = 4;
+    RunId pong = 5;
+    RunId stop = 6;
+    RunId finished = 7;
+    string error = 8;
+  }
+}
+
+message Hello {
+  uint32 protocol_version = 1;
+  string app_version = 2;
+}
+
+message Play {
+  uint64 run_id = 1;
+  repeated Event events = 2;
+}
+
+message Event {
+  uint64 timestamp_us = 1;
+  // 0 is invalid. 1 is a MIDI 1.0 channel message (see PROTOCOL.md).
+  uint32 type_id = 2;
+  bytes payload = 3;
+}
+
+message RunId {
+  uint64 run_id = 1;
+}

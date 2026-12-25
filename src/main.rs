@@ -3,6 +3,7 @@
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod audio;
 mod client;
+mod connection;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod editor;
 mod midi_file;

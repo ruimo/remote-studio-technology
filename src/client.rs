@@ -1,56 +1,56 @@
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use remote_studio_technology::protocol::{self as wire, ControlLine, TimedEvent, TRANSFER_TIMEOUT};
+use remote_studio_technology::protocol::{
+    self as wire,
+    binary::{Message, RunId},
+    TimedEvent, TRANSFER_TIMEOUT,
+};
+
+use super::connection::Session;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) fn play(endpoint: SocketAddr, events: &[TimedEvent]) -> io::Result<()> {
-    const RUN_ID: u64 = 1;
-    let mut stream = TcpStream::connect_timeout(&endpoint, TRANSFER_TIMEOUT).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("Cannot connect to {endpoint}: {error}"),
-        )
-    })?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
-    stream.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
-    let mut input = BufReader::new(stream.try_clone()?);
-    wire::client_handshake(&mut input, &mut stream)?;
-    wire::write_run(&mut stream, RUN_ID, events)?;
+    let id = RunId { run_id: 1 };
+    let (mut session, mut stream, mut input) = Session::connect(endpoint)?;
+    session.write_run(&mut stream, id.run_id, events)?;
 
-    let mut line = ControlLine::default();
-    let reply = line.read(&mut input, Instant::now() + TRANSFER_TIMEOUT)?;
-    if reply != format!("PLAYING {RUN_ID}") {
-        return Err(remote_error(&reply));
+    let deadline = Instant::now() + TRANSFER_TIMEOUT;
+    loop {
+        match session.read_control(&mut input, deadline) {
+            Ok(Message::Playing(run)) if run == id => break,
+            Ok(reply) => return Err(remote_error(reply)),
+            Err(error) if wire::timed_out(&error) && Instant::now() < deadline => continue,
+            Err(error) => return Err(error),
+        }
     }
     // write_run has validated that the event list is nonempty.
     let duration = Duration::from_micros(events.last().unwrap().timestamp_us);
-    wait_for_finish(&mut stream, &mut input, line, RUN_ID, duration)
+    wait_for_finish(&mut stream, &mut input, &mut session, id, duration)
 }
 
 fn wait_for_finish(
     stream: &mut TcpStream,
     input: &mut BufReader<TcpStream>,
-    mut line: ControlLine,
-    id: u64,
+    session: &mut Session,
+    id: RunId,
     duration: Duration,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
-    let finished = format!("FINISHED {id}");
-    let pong = format!("PONG {id}");
     let now = Instant::now();
     let deadline = now + duration + TRANSFER_TIMEOUT;
     let mut heartbeat_deadline = now + TRANSFER_TIMEOUT;
     let mut ping_at = now + PING_INTERVAL;
     loop {
-        match line.read(input, deadline.min(heartbeat_deadline)) {
-            Ok(reply) if reply == finished => return Ok(()),
-            Ok(reply) if reply == pong => heartbeat_deadline = Instant::now() + TRANSFER_TIMEOUT,
-            Ok(reply) => return Err(remote_error(&reply)),
+        match session.read_control(input, deadline.min(heartbeat_deadline)) {
+            Ok(Message::Finished(run)) if run == id => return Ok(()),
+            Ok(Message::Pong(run)) if run == id => {
+                heartbeat_deadline = Instant::now() + TRANSFER_TIMEOUT
+            }
+            Ok(reply) => return Err(remote_error(reply)),
             Err(error) if wire::timed_out(&error) => {}
             Err(error) => return Err(error),
         }
@@ -62,22 +62,23 @@ fn wait_for_finish(
             ));
         }
         if now >= ping_at {
-            writeln!(stream, "PING {id}")?;
+            session.write_control(stream, Message::Ping(id))?;
             ping_at = now + PING_INTERVAL;
         }
     }
 }
 
-fn remote_error(reply: &str) -> io::Error {
-    match reply.strip_prefix("ERROR ") {
-        Some(message) => io::Error::other(message.to_owned()),
-        None => wire::invalid_data(format!("Unexpected receiver reply: {reply}")),
+fn remote_error(reply: Message) -> io::Error {
+    match reply {
+        Message::Error(message) => io::Error::other(message),
+        _ => wire::invalid_data(format!("Unexpected receiver reply: {reply:?}")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::net::TcpListener;
 
     #[test]
@@ -92,15 +93,60 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(TRANSFER_TIMEOUT)).unwrap();
             let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut session = Session::detect(&mut input).unwrap();
+            assert!(matches!(session, Session::Binary(_)));
+            session.receive_hello(&mut input, &mut stream).unwrap();
+            let (run_id, received) = session.read_run(&mut input).unwrap();
+            assert_eq!(received, events);
+            let id = RunId { run_id };
+            session
+                .write_control(&mut stream, Message::Playing(id))
+                .unwrap();
+            let deadline = Instant::now() + TRANSFER_TIMEOUT;
+            loop {
+                match session.read_control(&mut input, deadline) {
+                    Err(error) if wire::timed_out(&error) && Instant::now() < deadline => continue,
+                    ping => {
+                        assert_eq!(ping.unwrap(), Message::Ping(id));
+                        break;
+                    }
+                }
+            }
+            session
+                .write_control(&mut stream, Message::Pong(id))
+                .unwrap();
+            session
+                .write_control(&mut stream, Message::Finished(id))
+                .unwrap();
+        });
+        play(endpoint, &events).unwrap();
+        receiver.join().unwrap();
+    }
+
+    #[test]
+    fn retries_a_version_2_receiver_on_a_new_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let events = [TimedEvent {
+            timestamp_us: 0,
+            midi: [0x90, 64, 96],
+        }];
+        let receiver = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(TRANSFER_TIMEOUT)).unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let error = wire::server_handshake(&mut input, &mut stream).unwrap_err();
+            writeln!(stream, "ERROR {error}").unwrap();
+            drop(input);
+            drop(stream);
+
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(TRANSFER_TIMEOUT)).unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
             wire::server_handshake(&mut input, &mut stream).unwrap();
             let (id, received) = wire::read_run(&mut input).unwrap();
             assert_eq!(received, events);
-            writeln!(stream, "PLAYING {id}").unwrap();
-            let ping = ControlLine::default()
-                .read(&mut input, Instant::now() + TRANSFER_TIMEOUT)
-                .unwrap();
-            assert_eq!(ping, format!("PING {id}"));
-            writeln!(stream, "PONG {id}\nFINISHED {id}").unwrap();
+            writeln!(stream, "PLAYING {id}\nFINISHED {id}").unwrap();
         });
         play(endpoint, &events).unwrap();
         receiver.join().unwrap();

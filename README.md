@@ -4,7 +4,7 @@
 
 Remote instrument hosting with sample-accurate event scheduling.
 
-`remote-studio` hosts a VST3 instrument on a receiving machine and plays timestamped performance events sent over TCP. The current wire protocol carries three-byte MIDI messages. Playback needs one local VST3 instrument and a stereo output device on the receiver.
+`remote-studio` hosts a VST3 instrument on a receiving machine and plays timestamped performance events sent over TCP. The [wire protocol](PROTOCOL.md) uses Protocol Buffers and supports variable-length event payloads. The receiver currently plays MIDI 1.0 Note On, Note Off, and Control Change messages. Playback needs one local VST3 instrument and a stereo output device on the receiver.
 
 The audio receiver runs on macOS. The MIDI file sender and timing diagnostic work without macOS audio dependencies.
 
@@ -56,7 +56,7 @@ The sender reads Standard MIDI File format 0 or 1 with ticks-per-beat timing (up
 
 ### Connect another client
 
-See [the wire protocol](PROTOCOL.md) to integrate a sequencer. The `remote_studio_technology::protocol` Rust module exposes the framing and timed-event types.
+See [the wire protocol](PROTOCOL.md) and its Protobuf schema to integrate a sequencer. The `remote_studio_technology::protocol::binary` Rust module exposes the binary framing and message types.
 
 ## Diagnostics
 
@@ -78,7 +78,7 @@ Both events land at frame 48, offset 48 within the first block. Each input line 
 
 Remote Studio Technology（RST）は、別のマシンにある音源をサンプル単位の精度で鳴らすためのツールです。
 
-受信側の `remote-studio` が VST3 音源をホストし、TCP で受け取ったタイムスタンプ付きの演奏イベントを再生します。現在の通信プロトコルは 3 バイトの MIDI メッセージを運びます。受信側では VST3 音源を 1 つと、ステレオ出力デバイスを使います。
+受信側の `remote-studio` が VST3 音源をホストし、TCP で受け取ったタイムスタンプ付きの演奏イベントを再生します。[通信プロトコル](PROTOCOL.md)は Protocol Buffers を使い、可変長のイベントデータを扱えます。現在の受信機が再生できるのは MIDI 1.0 の Note On、Note Off、Control Change です。受信側では VST3 音源を 1 つと、ステレオ出力デバイスを使います。
 
 オーディオを出力する受信機は macOS で動作します。MIDI ファイルの送信とタイミング診断には macOS のオーディオ機能は不要です。
 
@@ -130,7 +130,7 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 
 #### 他のクライアントから接続する
 
-他のシーケンサーから接続するには、[通信プロトコル仕様](PROTOCOL.md)を参照してください。Rust からは `remote_studio_technology::protocol` モジュールの通信処理やタイムスタンプ付きイベントの型を使えます。
+他のシーケンサーから接続するには、[通信プロトコル仕様](PROTOCOL.md)と Protobuf スキーマを参照してください。Rust からは `remote_studio_technology::protocol::binary` モジュールのフレーム処理とメッセージ型を使えます。
 
 ### タイミング診断
 

@@ -19,6 +19,11 @@ audio = ["dep:cpal", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "
 
 [dependencies]
 midly = { version = "0.5", default-features = false, features = ["std", "strict"] }
+prost = "0.14"
+
+[build-dependencies]
+prost-build = "0.14"
+protoc-bin-vendored = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal = { version = "0.18", optional = true }

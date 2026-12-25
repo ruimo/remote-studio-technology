@@ -1,13 +1,18 @@
 use std::error::Error;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use remote_studio_technology::protocol::{self as wire, ControlLine, TRANSFER_TIMEOUT};
+use remote_studio_technology::protocol::{
+    self as wire,
+    binary::{Message, RunId},
+    TRANSFER_TIMEOUT,
+};
 
 use super::audio::Audio;
+use super::connection::Session;
 use super::ServeOptions;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -47,7 +52,6 @@ fn serve_loop(listener: &TcpListener, audio: &mut Audio, stopping: &AtomicBool) 
             Ok((mut stream, peer)) => {
                 if let Err(error) = serve_client(&mut stream, audio, stopping) {
                     eprintln!("remote-studio: {peer}: {error}");
-                    let _ = writeln!(stream, "ERROR {error}");
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -70,15 +74,31 @@ fn serve_client(
     stream.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     stream.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
     let mut input = BufReader::new(stream.try_clone()?);
-    wire::server_handshake(&mut input, stream)?;
-    let (id, events) = wire::read_run(&mut input)?;
+    let mut session = Session::detect(&mut input)?;
+    let result = serve_session(stream, &mut input, &mut session, audio, stopping);
+    if let Err(error) = &result {
+        let _ = session.write_control(stream, Message::Error(error.to_string()));
+    }
+    result
+}
+
+fn serve_session(
+    stream: &mut TcpStream,
+    input: &mut BufReader<TcpStream>,
+    session: &mut Session,
+    audio: &mut Audio,
+    stopping: &AtomicBool,
+) -> io::Result<()> {
+    session.receive_hello(input, stream)?;
+    let (id, events) = session.read_run(input)?;
     if stopping.load(Ordering::Relaxed) {
         return Err(io::Error::other("Receiver is closing"));
     }
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
 
     let cancel = audio.start(id, events)?;
-    let result = wait_for_client(stream, &mut input, audio, id, stopping);
+    let id = RunId { run_id: id };
+    let result = wait_for_client(stream, input, session, audio, id, stopping);
     if !matches!(result, Ok(true)) {
         // Stop, protocol error and disconnect all release the same run. Wait for
         // the audio callback to process the releases before accepting a new run.
@@ -96,18 +116,18 @@ fn serve_client(
         }
     }
     result?;
-    writeln!(stream, "FINISHED {id}")
+    session.write_control(stream, Message::Finished(id))
 }
 
 fn wait_for_client(
     stream: &mut TcpStream,
     input: &mut BufReader<TcpStream>,
+    session: &mut Session,
     audio: &mut Audio,
-    id: u64,
+    id: RunId,
     stopping: &AtomicBool,
 ) -> io::Result<bool> {
-    writeln!(stream, "PLAYING {id}")?;
-    let mut line = ControlLine::default();
+    session.write_control(stream, Message::Playing(id))?;
     let mut deadline = Instant::now() + TRANSFER_TIMEOUT;
     loop {
         if audio.finished()? {
@@ -122,24 +142,14 @@ fn wait_for_client(
                 "Client stopped responding",
             ));
         }
-        match line.read(input, deadline) {
-            Ok(command) => {
-                let Some((verb, run)) = command.split_once(' ') else {
-                    return Err(wire::invalid_data("Expected STOP or PING with a run ID"));
-                };
-                let run = run
-                    .parse::<u64>()
-                    .map_err(|_| wire::invalid_data("Invalid run ID"))?;
-                match verb {
-                    "STOP" if run == id => return Ok(false),
-                    "STOP" => {} // A delayed stop must not release a different run.
-                    "PING" if run == id => {
-                        writeln!(stream, "PONG {id}")?;
-                        deadline = Instant::now() + TRANSFER_TIMEOUT;
-                    }
-                    _ => return Err(wire::invalid_data("Unexpected playback command")),
-                }
+        match session.read_control(input, deadline) {
+            Ok(Message::Stop(run)) if run == id => return Ok(false),
+            Ok(Message::Stop(_)) => {} // A delayed stop must not release a different run.
+            Ok(Message::Ping(run)) if run == id => {
+                session.write_control(stream, Message::Pong(id))?;
+                deadline = Instant::now() + TRANSFER_TIMEOUT;
             }
+            Ok(_) => return Err(wire::invalid_data("Unexpected playback command")),
             Err(error) if wire::timed_out(&error) => {}
             Err(error) => return Err(error),
         }

@@ -1,0 +1,274 @@
+//! Protocol Buffers framing and event types for Remote Studio protocol 3.
+
+use std::io::{self, BufRead, Write};
+use std::time::Instant;
+
+use prost::Message as _;
+
+use super::{invalid_data, timed_out, validate_count, validate_event, TimedEvent, APP_VERSION};
+
+include!(concat!(env!("OUT_DIR"), "/remote_studio.v3.rs"));
+
+pub use frame::Message;
+
+pub const PREFACE: &[u8] = b"\0RST\n";
+pub const VERSION: u32 = 3;
+pub const MIDI_1_CHANNEL_MESSAGE: u32 = 1;
+pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_CONTROL_BYTES: usize = 4 * 1024;
+
+pub fn read_preface(reader: &mut impl BufRead, deadline: Instant) -> io::Result<()> {
+    let mut remaining = PREFACE;
+    while !remaining.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "Preface timed out"));
+        }
+        let bytes = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(error) if timed_out(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        if bytes.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Connection closed",
+            ));
+        }
+        let count = remaining.len().min(bytes.len());
+        if remaining[..count] != bytes[..count] {
+            return Err(invalid_data("Invalid binary protocol preface"));
+        }
+        remaining = &remaining[count..];
+        reader.consume(count);
+    }
+    Ok(())
+}
+
+pub fn hello() -> Message {
+    Message::Hello(Hello {
+        protocol_version: VERSION,
+        app_version: APP_VERSION.to_owned(),
+    })
+}
+
+pub fn validate_hello(message: Message) -> io::Result<()> {
+    match message {
+        Message::Hello(hello) if hello.protocol_version != VERSION => Err(invalid_data(format!(
+            "Remote Studio version mismatch: local {APP_VERSION} (protocol {VERSION}), \
+             peer {} (protocol {})",
+            hello.app_version, hello.protocol_version
+        ))),
+        Message::Hello(hello)
+            if !hello.app_version.is_empty()
+                && !hello.app_version.bytes().any(|b| b.is_ascii_whitespace()) =>
+        {
+            Ok(())
+        }
+        Message::Error(error) => Err(invalid_data(error)),
+        _ => Err(invalid_data("Invalid binary protocol greeting")),
+    }
+}
+
+pub fn write_frame(writer: &mut impl Write, message: Message) -> io::Result<()> {
+    let limit = if matches!(message, Message::Play(_)) {
+        MAX_FRAME_BYTES
+    } else {
+        MAX_CONTROL_BYTES
+    };
+    let frame = Frame {
+        message: Some(message),
+    };
+    let len = frame.encoded_len();
+    if len > limit {
+        return Err(invalid_data("Binary frame is too long"));
+    }
+    let mut bytes = Vec::with_capacity(4 + len);
+    bytes.extend((len as u32).to_be_bytes());
+    frame.encode(&mut bytes).map_err(invalid_data_from)?;
+    writer.write_all(&bytes)
+}
+
+/// Preserves partial frames across read timeouts and leaves later frames unread.
+#[derive(Default)]
+pub struct FrameReader {
+    bytes: Vec<u8>,
+}
+
+impl FrameReader {
+    pub fn read(
+        &mut self,
+        reader: &mut impl BufRead,
+        deadline: Instant,
+        max_bytes: usize,
+    ) -> io::Result<Message> {
+        const PREFIX_BYTES: usize = 4;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Binary frame timed out",
+                ));
+            }
+            let target = if self.bytes.len() < PREFIX_BYTES {
+                PREFIX_BYTES
+            } else {
+                let len =
+                    u32::from_be_bytes(self.bytes[..PREFIX_BYTES].try_into().unwrap()) as usize;
+                if len == 0 || len > max_bytes.min(MAX_FRAME_BYTES) {
+                    return Err(invalid_data("Invalid binary frame length"));
+                }
+                PREFIX_BYTES + len
+            };
+            if self.bytes.len() == target {
+                let frame = Frame::decode(&self.bytes[PREFIX_BYTES..]).map_err(invalid_data_from);
+                self.bytes.clear();
+                return frame?
+                    .message
+                    .ok_or_else(|| invalid_data("Missing or unsupported binary message"));
+            }
+            let bytes = reader.fill_buf()?;
+            if bytes.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Connection closed",
+                ));
+            }
+            let count = bytes.len().min(target - self.bytes.len());
+            self.bytes.extend_from_slice(&bytes[..count]);
+            reader.consume(count);
+        }
+    }
+}
+
+impl Play {
+    /// Build a play request from the short MIDI messages supported by the CLI.
+    pub fn from_midi(run_id: u64, events: &[TimedEvent]) -> io::Result<Self> {
+        validate_count(events.len())?;
+        let mut payloads = Vec::with_capacity(events.len());
+        let mut previous = 0;
+        for event in events {
+            validate_event(event, &mut previous)?;
+            payloads.push(Event {
+                timestamp_us: event.timestamp_us,
+                type_id: MIDI_1_CHANNEL_MESSAGE,
+                payload: event.midi.to_vec(),
+            });
+        }
+        Ok(Self {
+            run_id,
+            events: payloads,
+        })
+    }
+
+    /// Validate the entire run before handing it to the MIDI-only playback engine.
+    pub fn into_midi(self) -> io::Result<(u64, Vec<TimedEvent>)> {
+        validate_count(self.events.len())?;
+        let mut previous = 0;
+        let mut events = Vec::with_capacity(self.events.len());
+        for event in self.events {
+            if event.type_id != MIDI_1_CHANNEL_MESSAGE {
+                return Err(invalid_data(format!(
+                    "Unsupported event type: {}",
+                    event.type_id
+                )));
+            }
+            let midi = event
+                .payload
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid_data("Expected a three-byte MIDI message"))?;
+            let event = TimedEvent {
+                timestamp_us: event.timestamp_us,
+                midi,
+            };
+            validate_event(&event, &mut previous)?;
+            events.push(event);
+        }
+        Ok((self.run_id, events))
+    }
+}
+
+fn invalid_data_from(error: impl ToString) -> io::Error {
+    invalid_data(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufReader, Cursor, Read};
+    use std::time::Duration;
+
+    #[test]
+    fn resumes_partial_frame_without_reading_the_next_frame() {
+        struct Paused;
+
+        impl Read for Paused {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        }
+
+        let ping = Message::Ping(RunId { run_id: 42 });
+        let finished = Message::Finished(RunId { run_id: 42 });
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, ping.clone()).unwrap();
+        write_frame(&mut bytes, finished.clone()).unwrap();
+        let (first, rest) = bytes.split_at(5);
+        let mut partial = BufReader::new(Cursor::new(first).chain(Paused));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut reader = FrameReader::default();
+        let error = reader
+            .read(&mut partial, deadline, MAX_CONTROL_BYTES)
+            .unwrap_err();
+        assert!(timed_out(&error));
+        let mut rest = Cursor::new(rest);
+        assert_eq!(
+            reader.read(&mut rest, deadline, MAX_CONTROL_BYTES).unwrap(),
+            ping
+        );
+        assert_eq!(
+            reader.read(&mut rest, deadline, MAX_CONTROL_BYTES).unwrap(),
+            finished
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_frame_before_reading_its_body() {
+        let size = (MAX_FRAME_BYTES as u32 + 1).to_be_bytes();
+        let error = FrameReader::default()
+            .read(
+                &mut Cursor::new(size),
+                Instant::now() + Duration::from_secs(1),
+                MAX_FRAME_BYTES,
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn framing_preserves_longer_payloads_but_playback_rejects_unrecognized_events() {
+        let play = Play {
+            run_id: u64::MAX,
+            events: vec![Event {
+                timestamp_us: 1_000,
+                type_id: 2,
+                payload: vec![0, 0x80, 0xff, 0, 1, 2, 3, 4],
+            }],
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, Message::Play(play.clone())).unwrap();
+        let decoded = FrameReader::default()
+            .read(
+                &mut Cursor::new(bytes),
+                Instant::now() + Duration::from_secs(1),
+                MAX_FRAME_BYTES,
+            )
+            .unwrap();
+        assert_eq!(decoded, Message::Play(play.clone()));
+        assert!(play
+            .into_midi()
+            .unwrap_err()
+            .to_string()
+            .contains("Unsupported event type"));
+    }
+}
