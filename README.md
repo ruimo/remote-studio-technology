@@ -4,9 +4,17 @@
 
 Remote instrument hosting with sample-accurate event scheduling.
 
-`remote-studio` hosts a VST3 instrument on a receiving machine and plays timestamped performance events sent over TCP. The [wire protocol](PROTOCOL.md) uses Protocol Buffers and supports variable-length event payloads. The receiver currently plays MIDI 1.0 Note On, Note Off, and Control Change messages. Playback needs one local VST3 instrument and a stereo output device on the receiver.
+`remote-studio` hosts a VST3 instrument on a receiving machine and plays timestamped performance events sent over TCP. The [wire protocol](PROTOCOL.md) uses Protocol Buffers and supports variable-length event payloads.
 
-The audio receiver runs on macOS. The MIDI file sender and timing diagnostic work without macOS audio dependencies.
+* **Write a sequencer in a language you know.** For example, generate a performance in Python, send the timed events before playback, and let RST handle when each note sounds. Taking longer to generate the events delays the start without changing the timing of chords and phrases.
+* **Fast playback processing in Rust.** The Rust receiver uses the audio clock to pass each event to the instrument at its scheduled sample position.
+* **Run the instrument on another Mac.** The receiving Mac runs the VST3 instrument and handles audio output. Try a different instrument or preset with the same performance, without setting up a DAW or a USB MIDI interface on the Mac.
+* **Start with a MIDI file.** Use the included `remote-studio play` command to try your setup with a MIDI file before connecting your own sequencer.
+
+What the receiver currently supports:
+
+* MIDI 1.0 Note On, Note Off, and Control Change messages only. The receiver uses one VST3 instrument and a stereo output device.
+* Audio playback on macOS.
 
 ## Why RST?
 
@@ -14,13 +22,13 @@ One way to connect a sequencer on a PC to a DAW on a Mac is to join two USB MIDI
 
 ![The sequencer and the DAW each connect by USB to a MIDI interface. A MIDI cable links the two interfaces.](images/midi-cable.svg)
 
-The MIDI cable carries data at 31,250 bits per second. USB has more bandwidth, but the MIDI messages in this setup carry no playback timestamps. Notes intended to sound together have to travel one after another and can arrive slightly apart. That difference is easier to hear in a chord than in a single note.
+The MIDI cable carries data at 31,250 bits per second. USB has more bandwidth, but that does not necessarily mean lower latency. The MIDI messages in this setup carry no timestamps indicating when to play each note. Even when notes are meant to sound together, their messages are sent one after another and arrive at slightly different times. That timing difference can be hard to notice with a single note but audible in a chord.
 
-A live performer needs an immediate response. A sequencer already knows what comes next, so it can send the events ahead of time. A short wait before playback starts, say half a second to a second, is often acceptable if the notes keep their intended timing relative to one another.
+In live performance, it's important to hear each note as soon as you play it. A sequencer, on the other hand, knows when the next note should sound, so it can send timestamped performance events ahead of time. A short wait before playback starts, say half a second to a second, is often acceptable if the notes keep their intended timing relative to one another.
 
 ![A sequencer sends timestamped events over the network to RST, which runs the instrument plug-in.](images/rst-network.svg)
 
-RST buffers the run and schedules events against its own audio clock. Events with the same timestamp go to the instrument at the same sample position, regardless of when their bytes arrived over the network. RST hosts the instrument and plays audio through the receiving machine's output device. The setup needs neither a separate DAW nor USB MIDI interfaces.
+The RST receiver takes in timestamped performance events over the network and schedules them using its own audio clock. Even if network arrival times vary, events with the same timestamp are passed to the instrument at the same sample position. The receiver hosts the instrument plug-in and plays audio through its own output device, so you don't need a separate DAW, USB MIDI interfaces, or any MIDI routing within the same PC or Mac.
 
 ## Install
 
@@ -78,9 +86,17 @@ Both events land at frame 48, offset 48 within the first block. Each input line 
 
 Remote Studio Technology（RST）は、別のマシンにある音源をサンプル単位の精度で鳴らすためのツールです。
 
-受信側の `remote-studio` が VST3 音源をホストし、TCP で受け取ったタイムスタンプ付きの演奏イベントを再生します。[通信プロトコル](PROTOCOL.md)は Protocol Buffers を使い、可変長のイベントデータを扱えます。現在の受信機が再生できるのは MIDI 1.0 の Note On、Note Off、Control Change です。受信側では VST3 音源を 1 つと、ステレオ出力デバイスを使います。
+受信側の `remote-studio` が VST3 音源をホストし、TCP で受け取ったタイムスタンプ付きの演奏イベントを再生します。[通信プロトコル](PROTOCOL.md)は Protocol Buffers を使い、可変長のイベントデータを扱えます。
 
-オーディオを出力する受信機は macOS で動作します。MIDI ファイルの送信とタイミング診断には macOS のオーディオ機能は不要です。
+* **使い慣れた言語でシーケンサーを書ける。** たとえば Python で演奏データを作り、再生前にまとめて送れば、発音のタイミングは RST に任せられます。演奏データの生成に時間がかかっても、再生が始まれば、和音やフレーズは指定したタイミングで鳴ります。
+* **Rust 製の受信機が演奏イベントを高速に処理する。** 受信側のオーディオクロックに合わせて、各イベントを指定のサンプル位置で音源に渡します。
+* **音源の処理は別の Mac に任せられる。** VST3 音源の動作とオーディオ出力は受信側が担当します。Mac 側に DAW や USB-MIDI インターフェイスを用意せず、同じ演奏データで音源やプリセットを変えて試せます。
+* **手持ちの MIDI ファイルですぐに試せる。** 付属の `remote-studio play` コマンドで、自作シーケンサーをつなぐ前に、別の Mac の音源で再生を試せます。
+
+現在の受信機は以下を実装しています。
+
+* MIDI 1.0 の Note On、Note Off、Control Change のみを扱えます。受信側では VST3 音源を 1 つと、ステレオ出力デバイスを使います。
+* オーディオを出力する受信機は macOS で動作します。
 
 ### RST の仕組み
 
@@ -88,13 +104,13 @@ PC 上のシーケンサーと Mac 上の DAW をつなぐ方法のひとつは�
 
 ![PC のシーケンサーと Mac の DAW がそれぞれ USB-MIDI インターフェイスにつながり、その間を MIDI ケーブルで結ぶ。](images/midi-cable.svg)
 
-MIDI ケーブルの通信速度は 31,250 bps です。USB にはより広い帯域がありますが、この構成で届く MIDI メッセージには、いつ鳴らすかを示すタイムスタンプがありません。同時に鳴らしたい音のメッセージも順番に送るので、届く時刻が少しずれます。単音では気づきにくい差でも、和音だと聞こえることがあります。
+MIDI ケーブルの通信速度は 31,250 bps です。USB にはより広い帯域がありますが、応答速度は必ずしも高速とは言えません。この構成で届く MIDI メッセージには、いつ鳴らすかを示すタイムスタンプがありません。同時に鳴らしたい音のメッセージも順番に送るので、届く時刻が少しずれます。単音では気づきにくい差でも、和音だとズレに気付くことがあります。
 
-生演奏では、弾いた音がすぐに返ってくることが大切です。一方、シーケンサーは次の音を知っているので、先に演奏イベントを送れます。音どうしの間隔が正確なら、再生が始まるまでにたとえば 0.5〜1 秒待つことは、多くの場合問題になりません。
+生演奏では、弾いた音がすぐに鳴ることが大切です。一方、シーケンサーは次の音をいつ鳴らせばいいかを知っているので、事前に演奏イベントとしてタイムスタンプ付きで送っておくことが可能です。音どうしの間隔が正確なら、再生が始まるまでにたとえば 0.5〜1 秒待つことは、多くの場合問題になりません。
 
 ![シーケンサーがタイムスタンプ付きのイベントをネットワークで RST に送り、RST が音源プラグインを動かす。](images/rst-network.svg)
 
-RST は演奏イベントを受け取ってから、受信側のオーディオクロックに合わせて再生します。ネットワークでの到着時刻がずれても、同じタイムスタンプのイベントは同じサンプル位置で音源に渡します。RST 自身が音源プラグインを動かし、受信側のオーディオデバイスから音を出すので、外部 DAW や USB-MIDI インターフェイスは不要です。
+RST の受信機はタイムスタンプが付いた演奏イベントをネットワーク経由で受け取って、受信側のオーディオクロックに合わせて再生します。ネットワークでの到着時刻にゆらぎがあっても、同じタイムスタンプのイベントは同じサンプル位置で音源に渡します。RST 受信機自身が音源プラグインを動かし、受信側のオーディオデバイスから音を出すので、外部 DAW や USB-MIDI インターフェイスは不要ですし、面倒な同一PC/Mac内でのMIDIのルーティングすら不要です。
 
 ### インストール
 

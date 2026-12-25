@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use prost::Message as _;
 
-use super::{invalid_data, timed_out, validate_count, validate_event, TimedEvent, APP_VERSION};
+use super::{invalid_data, timed_out, validate_count, validate_event, TimedEvent};
 
 include!(concat!(env!("OUT_DIR"), "/remote_studio.v3.rs"));
 
@@ -44,26 +44,40 @@ pub fn read_preface(reader: &mut impl BufRead, deadline: Instant) -> io::Result<
     Ok(())
 }
 
-pub fn hello() -> Message {
+pub fn hello(name: &str) -> Message {
     Message::Hello(Hello {
         protocol_version: VERSION,
-        app_version: APP_VERSION.to_owned(),
+        name: name.to_owned(),
     })
+}
+
+pub fn validate_client_hello(message: Message) -> io::Result<()> {
+    if let Message::Hello(hello) = &message {
+        let client_version = hello.protocol_version;
+        if client_version == 0 {
+            return Err(invalid_data("Invalid binary protocol greeting"));
+        }
+        if client_version < VERSION {
+            return Err(invalid_data(format!(
+                "CLIENT_PROTOCOL_TOO_OLD client={client_version} receiver={VERSION}"
+            )));
+        }
+        if client_version > VERSION {
+            return Err(invalid_data(format!(
+                "CLIENT_PROTOCOL_TOO_NEW client={client_version} receiver={VERSION}"
+            )));
+        }
+    }
+    validate_hello(message)
 }
 
 pub fn validate_hello(message: Message) -> io::Result<()> {
     match message {
         Message::Hello(hello) if hello.protocol_version != VERSION => Err(invalid_data(format!(
-            "Remote Studio version mismatch: local {APP_VERSION} (protocol {VERSION}), \
-             peer {} (protocol {})",
-            hello.app_version, hello.protocol_version
+            "Remote Studio protocol version mismatch: local {VERSION}, peer {:?} uses {}",
+            hello.name, hello.protocol_version
         ))),
-        Message::Hello(hello)
-            if !hello.app_version.is_empty()
-                && !hello.app_version.bytes().any(|b| b.is_ascii_whitespace()) =>
-        {
-            Ok(())
-        }
+        Message::Hello(hello) if !hello.name.is_empty() => Ok(()),
         Message::Error(error) => Err(invalid_data(error)),
         _ => Err(invalid_data("Invalid binary protocol greeting")),
     }
@@ -195,8 +209,36 @@ fn invalid_data_from(error: impl ToString) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::MAX_EVENTS;
     use std::io::{BufReader, Cursor, Read};
     use std::time::Duration;
+
+    #[test]
+    fn distinguishes_older_and_newer_client_protocol_versions() {
+        let greeting = |protocol_version| {
+            Message::Hello(Hello {
+                protocol_version,
+                name: "klavier".to_owned(),
+            })
+        };
+        for (version, expected) in [
+            (0, "Invalid binary protocol greeting"),
+            (2, "CLIENT_PROTOCOL_TOO_OLD client=2 receiver=3"),
+            (4, "CLIENT_PROTOCOL_TOO_NEW client=4 receiver=3"),
+        ] {
+            let error = validate_client_hello(greeting(version)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), expected);
+        }
+        validate_client_hello(greeting(VERSION)).unwrap();
+    }
+
+    #[test]
+    fn hello_accepts_names_with_spaces_but_rejects_empty_names() {
+        assert!(validate_client_hello(hello("Klavier Client")).is_ok());
+        assert!(validate_hello(hello("Studio Receiver")).is_ok());
+        assert!(validate_hello(hello("")).is_err());
+    }
 
     #[test]
     fn resumes_partial_frame_without_reading_the_next_frame() {
@@ -243,6 +285,38 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn receiver_rejects_excessive_count_and_unsorted_events() {
+        let event = Event {
+            timestamp_us: 1,
+            type_id: MIDI_1_CHANNEL_MESSAGE,
+            payload: vec![0x90, 60, 96],
+        };
+        let excessive = Play {
+            run_id: 1,
+            events: vec![event.clone(); MAX_EVENTS + 1],
+        };
+        assert!(excessive
+            .into_midi()
+            .unwrap_err()
+            .to_string()
+            .contains("events"));
+
+        let earlier = Event {
+            timestamp_us: 0,
+            ..event.clone()
+        };
+        let unsorted = Play {
+            run_id: 2,
+            events: vec![event, earlier],
+        };
+        assert!(unsorted
+            .into_midi()
+            .unwrap_err()
+            .to_string()
+            .contains("ordered"));
     }
 
     #[test]

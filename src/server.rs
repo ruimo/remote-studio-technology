@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use remote_studio_technology::protocol::{
     self as wire,
-    binary::{Message, RunId},
+    binary::{self, Message, RunId},
     TRANSFER_TIMEOUT,
 };
 
@@ -74,10 +74,10 @@ fn serve_client(
     stream.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     stream.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
     let mut input = BufReader::new(stream.try_clone()?);
-    let mut session = Session::detect(&mut input)?;
+    let mut session = Session::accept(&mut input, stream)?;
     let result = serve_session(stream, &mut input, &mut session, audio, stopping);
     if let Err(error) = &result {
-        let _ = session.write_control(stream, Message::Error(error.to_string()));
+        let _ = binary::write_frame(stream, Message::Error(error.to_string()));
     }
     result
 }
@@ -89,7 +89,6 @@ fn serve_session(
     audio: &mut Audio,
     stopping: &AtomicBool,
 ) -> io::Result<()> {
-    session.receive_hello(input, stream)?;
     let (id, events) = session.read_run(input)?;
     if stopping.load(Ordering::Relaxed) {
         return Err(io::Error::other("Receiver is closing"));
@@ -116,7 +115,7 @@ fn serve_session(
         }
     }
     result?;
-    session.write_control(stream, Message::Finished(id))
+    binary::write_frame(stream, Message::Finished(id))
 }
 
 fn wait_for_client(
@@ -127,7 +126,7 @@ fn wait_for_client(
     id: RunId,
     stopping: &AtomicBool,
 ) -> io::Result<bool> {
-    session.write_control(stream, Message::Playing(id))?;
+    binary::write_frame(stream, Message::Playing(id))?;
     let mut deadline = Instant::now() + TRANSFER_TIMEOUT;
     loop {
         if audio.finished()? {
@@ -146,7 +145,7 @@ fn wait_for_client(
             Ok(Message::Stop(run)) if run == id => return Ok(false),
             Ok(Message::Stop(_)) => {} // A delayed stop must not release a different run.
             Ok(Message::Ping(run)) if run == id => {
-                session.write_control(stream, Message::Pong(id))?;
+                binary::write_frame(stream, Message::Pong(id))?;
                 deadline = Instant::now() + TRANSFER_TIMEOUT;
             }
             Ok(_) => return Err(wire::invalid_data("Unexpected playback command")),

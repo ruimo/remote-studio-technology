@@ -12,13 +12,15 @@ message Frame {
     RunId pong = 5;
     RunId stop = 6;
     RunId finished = 7;
+    // Version rejection codes and their string format are defined in PROTOCOL.md.
     string error = 8;
   }
 }
 
 message Hello {
   uint32 protocol_version = 1;
-  string app_version = 2;
+  // The sender's name: the client name in a request, the receiver name in a reply.
+  string name = 2;
 }
 
 message Play {

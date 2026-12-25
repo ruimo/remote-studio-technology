@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use remote_studio_technology::protocol::{
     self as wire,
-    binary::{Message, RunId},
+    binary::{self, Message, Play, RunId},
     TimedEvent, TRANSFER_TIMEOUT,
 };
 
@@ -16,7 +16,8 @@ const PING_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) fn play(endpoint: SocketAddr, events: &[TimedEvent]) -> io::Result<()> {
     let id = RunId { run_id: 1 };
     let (mut session, mut stream, mut input) = Session::connect(endpoint)?;
-    session.write_run(&mut stream, id.run_id, events)?;
+    let request = Play::from_midi(id.run_id, events)?;
+    binary::write_frame(&mut stream, Message::Play(request))?;
 
     let deadline = Instant::now() + TRANSFER_TIMEOUT;
     loop {
@@ -27,7 +28,7 @@ pub(super) fn play(endpoint: SocketAddr, events: &[TimedEvent]) -> io::Result<()
             Err(error) => return Err(error),
         }
     }
-    // write_run has validated that the event list is nonempty.
+    // Play::from_midi has validated that the event list is nonempty.
     let duration = Duration::from_micros(events.last().unwrap().timestamp_us);
     wait_for_finish(&mut stream, &mut input, &mut session, id, duration)
 }
@@ -62,7 +63,7 @@ fn wait_for_finish(
             ));
         }
         if now >= ping_at {
-            session.write_control(stream, Message::Ping(id))?;
+            binary::write_frame(stream, Message::Ping(id))?;
             ping_at = now + PING_INTERVAL;
         }
     }
@@ -78,7 +79,6 @@ fn remote_error(reply: Message) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::net::TcpListener;
 
     #[test]
@@ -93,15 +93,11 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(TRANSFER_TIMEOUT)).unwrap();
             let mut input = BufReader::new(stream.try_clone().unwrap());
-            let mut session = Session::detect(&mut input).unwrap();
-            assert!(matches!(session, Session::Binary(_)));
-            session.receive_hello(&mut input, &mut stream).unwrap();
+            let mut session = Session::accept(&mut input, &mut stream).unwrap();
             let (run_id, received) = session.read_run(&mut input).unwrap();
             assert_eq!(received, events);
             let id = RunId { run_id };
-            session
-                .write_control(&mut stream, Message::Playing(id))
-                .unwrap();
+            binary::write_frame(&mut stream, Message::Playing(id)).unwrap();
             let deadline = Instant::now() + TRANSFER_TIMEOUT;
             loop {
                 match session.read_control(&mut input, deadline) {
@@ -112,43 +108,43 @@ mod tests {
                     }
                 }
             }
-            session
-                .write_control(&mut stream, Message::Pong(id))
-                .unwrap();
-            session
-                .write_control(&mut stream, Message::Finished(id))
-                .unwrap();
+            binary::write_frame(&mut stream, Message::Pong(id)).unwrap();
+            binary::write_frame(&mut stream, Message::Finished(id)).unwrap();
         });
         play(endpoint, &events).unwrap();
         receiver.join().unwrap();
     }
 
     #[test]
-    fn retries_a_version_2_receiver_on_a_new_connection() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = listener.local_addr().unwrap();
-        let events = [TimedEvent {
-            timestamp_us: 0,
-            midi: [0x90, 64, 96],
-        }];
-        let receiver = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(TRANSFER_TIMEOUT)).unwrap();
-            let mut input = BufReader::new(stream.try_clone().unwrap());
-            let error = wire::server_handshake(&mut input, &mut stream).unwrap_err();
-            writeln!(stream, "ERROR {error}").unwrap();
-            drop(input);
-            drop(stream);
+    fn receiver_sends_version_error_after_the_preface() {
+        use std::io::Write;
 
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(TRANSFER_TIMEOUT)).unwrap();
-            let mut input = BufReader::new(stream.try_clone().unwrap());
-            wire::server_handshake(&mut input, &mut stream).unwrap();
-            let (id, received) = wire::read_run(&mut input).unwrap();
-            assert_eq!(received, events);
-            writeln!(stream, "PLAYING {id}\nFINISHED {id}").unwrap();
-        });
-        play(endpoint, &events).unwrap();
-        receiver.join().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(TRANSFER_TIMEOUT)).unwrap();
+        let (mut receiver, _) = listener.accept().unwrap();
+        let mut receiver_input = BufReader::new(receiver.try_clone().unwrap());
+
+        client.write_all(binary::PREFACE).unwrap();
+        binary::write_frame(
+            &mut client,
+            Message::Hello(binary::Hello {
+                protocol_version: 4,
+                name: "klavier".to_owned(),
+            }),
+        )
+        .unwrap();
+        assert!(Session::accept(&mut receiver_input, &mut receiver).is_err());
+
+        let mut client_input = BufReader::new(client);
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
+        binary::read_preface(&mut client_input, deadline).unwrap();
+        let error = binary::FrameReader::default()
+            .read(&mut client_input, deadline, binary::MAX_CONTROL_BYTES)
+            .unwrap();
+        assert_eq!(
+            error,
+            Message::Error("CLIENT_PROTOCOL_TOO_NEW client=4 receiver=3".to_owned())
+        );
     }
 }
