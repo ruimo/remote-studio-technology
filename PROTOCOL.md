@@ -4,7 +4,7 @@ The receiver accepts one client at a time and one playback run per TCP connectio
 
 ## Greeting
 
-The client sends `REMOTE-STUDIO 2 <app-version>\n` and waits for the receiver's greeting in the same format. The receiver and client must agree on protocol version `2`. The app release is one whitespace-free token and can differ between peers. For compatibility with Klavier the receiver also accepts `KLAVIER-DAW 1 0.1.0\n` and replies with that exact greeting. Both modes use the same playback framing below.
+The client sends `REMOTE-STUDIO 2 <app-version>\n` and waits for the receiver's greeting in the same format. The receiver and client must agree on protocol version `2`. The app release is one whitespace-free token and can differ between peers.
 
 All control lines are UTF-8 and LF-terminated, with a maximum of 256 bytes including the LF. Numbers in control lines are decimal.
 

@@ -54,11 +54,9 @@ The sender reads Standard MIDI File format 0 or 1 with ticks-per-beat timing (up
 - Use `serve --editor` to open the instrument's native window. Closing it stops the receiver.
 - The Mac's default stereo device is used unless you pass `--choose-output` to pick one interactively, or `--output-device 'Exact Device Name'` to select one by name.
 
-### Klavier and other clients
+### Connect another client
 
-[Klavier](https://github.com/ruimo/klavier) can send scores directly. In **File → Preference → Remote DAW**, enter the receiver's IP and port, then use Play and Stop as usual. Clear the address to return to local MIDI.
-
-See [the wire protocol](PROTOCOL.md) to integrate another sequencer. The `remote_studio_technology::protocol` Rust module exposes the framing and timed-event types.
+See [the wire protocol](PROTOCOL.md) to integrate a sequencer. The `remote_studio_technology::protocol` Rust module exposes the framing and timed-event types.
 
 ## Diagnostics
 
@@ -72,7 +70,7 @@ Both events land at frame 48, offset 48 within the first block. Each input line 
 
 ## License
 
-[Apache License 2.0](LICENSE). Copyright 2026 Shisei Hanai. The receiver originated in [Klavier](https://github.com/ruimo/klavier/commit/5da58dc).
+[Apache License 2.0](LICENSE). Copyright 2026 Shisei Hanai.
 
 ## 日本語
 
@@ -130,9 +128,7 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 - 音源のウィンドウを開くには `serve --editor` を使います。ウィンドウを閉じると受信機も終了します。
 - 既定では Mac のステレオ出力を使います。起動時に一覧から選ぶには `--choose-output`、名前で指定するには `--output-device '出力デバイスの正確な名前'` を使います。
 
-#### Klavier や他のクライアントから接続する
-
-[Klavier](https://github.com/ruimo/klavier) からは、楽譜を直接送って再生できます。**File → Preference → Remote DAW** に受信機の IP アドレスとポートを入力し、普段どおり再生・停止します。入力欄を空にするとローカル MIDI に戻ります。
+#### 他のクライアントから接続する
 
 他のシーケンサーから接続するには、[通信プロトコル仕様](PROTOCOL.md)を参照してください。Rust からは `remote_studio_technology::protocol` モジュールの通信処理やタイムスタンプ付きイベントの型を使えます。
 
@@ -148,4 +144,4 @@ printf '1000 144 60 96\n1000 144 64 96\n' | remote-studio timing-check 48000 128
 
 ### ライセンス
 
-[Apache License 2.0](LICENSE)。Copyright 2026 Shisei Hanai。受信機は [Klavier](https://github.com/ruimo/klavier/commit/5da58dc) から独立したものです。
+[Apache License 2.0](LICENSE)。Copyright 2026 Shisei Hanai。

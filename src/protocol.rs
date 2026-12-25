@@ -82,7 +82,7 @@ pub fn client_handshake(reader: &mut impl BufRead, writer: &mut impl Write) -> i
     Ok(())
 }
 
-/// Respond to the current protocol or the original Klavier client.
+/// Respond to the current or legacy protocol greeting.
 pub fn server_handshake(reader: &mut impl BufRead, writer: &mut impl Write) -> io::Result<()> {
     let (name, protocol, app) = read_hello(reader)?;
     match (name.as_str(), protocol) {
@@ -239,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn server_preserves_the_original_klavier_greeting() {
+    fn server_preserves_the_legacy_greeting() {
         let mut output = Vec::new();
         let greeting = b"KLAVIER-DAW 1 0.1.0\n";
         server_handshake(&mut Cursor::new(greeting), &mut output).unwrap();
