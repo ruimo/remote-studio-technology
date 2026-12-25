@@ -32,11 +32,17 @@ The RST receiver takes in timestamped performance events over the network and sc
 
 ## Install
 
-With a current stable Rust toolchain:
+Download the archive for your platform from [GitHub Releases](https://github.com/ruimo/remote-studio-technology/releases) and extract `remote-studio` (Windows: `remote-studio.exe`). Binaries are available for macOS (Apple Silicon and Intel), Linux (x86-64), and Windows (x86-64). The `serve` command requires macOS; `play` and `timing-check` work on all three platforms.
+
+To build from source with a current stable Rust toolchain:
 
 ```sh
 cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 ```
+
+### Publish a release
+
+Push a tag starting with `v` (for example, `git tag v0.1.0 && git push origin v0.1.0`). GitHub Actions builds all four binaries and publishes the archives to GitHub Releases once all builds succeed.
 
 ## Play a MIDI file
 
@@ -114,11 +120,17 @@ RST の受信機はタイムスタンプが付いた演奏イベントをネッ�
 
 ### インストール
 
-最新の安定版 Rust で、次を実行します。
+[GitHub Releases](https://github.com/ruimo/remote-studio-technology/releases) からお使いの環境向けのアーカイブをダウンロードし、`remote-studio`（Windows では `remote-studio.exe`）を取り出します。macOS（Apple Silicon・Intel）、Linux（x86-64）、Windows（x86-64）向けのバイナリがあります。`serve` は macOS 専用です。`play` と `timing-check` はどの環境でも使えます。
+
+ソースからインストールする場合は、最新の安定版 Rust で次を実行します。
 
 ```sh
 cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 ```
+
+#### リリースする
+
+`v` で始まるタグを push します（例: `git tag v0.1.0 && git push origin v0.1.0`）。GitHub Actions が 4 種類のバイナリをビルドし、すべて成功するとアーカイブを GitHub Releases に公開します。
 
 ### MIDI ファイルを再生する
 
