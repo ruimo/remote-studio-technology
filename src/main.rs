@@ -1,0 +1,241 @@
+#![forbid(unsafe_code)]
+
+#[cfg(all(target_os = "macos", feature = "audio"))]
+mod audio;
+mod client;
+#[cfg(all(target_os = "macos", feature = "audio"))]
+mod editor;
+mod midi_file;
+mod schedule;
+#[cfg(all(target_os = "macos", feature = "audio"))]
+mod server;
+
+use std::error::Error;
+use std::io::{self, BufWriter, Read, Write};
+use std::num::NonZeroU32;
+use std::process::ExitCode;
+
+use remote_studio_technology::protocol::{valid_midi, TimedEvent};
+use schedule::Schedule;
+
+const USAGE: &str = "Usage: remote-studio timing-check <sample-rate-hz> <block-frames>\n\
+    Read timestamp_us status data1 data2 (decimal) from stdin, one MIDI event per line.\n\
+    remote-studio serve [--editor] [--choose-output | --output-device <name>] <bind-ip:port> <instrument.vst3> [preset.vstpreset]\n\
+    Serve a local VST3 instrument (macOS).\n\
+    remote-studio play <ip:port> <file.mid>\n\
+    Send a Standard MIDI File to the receiver.";
+const MAX_INPUT_BYTES: usize = 1024 * 1024;
+
+#[derive(Default)]
+struct ServeOptions<'a> {
+    show_editor: bool,
+    output_device: Option<&'a str>,
+    choose_output: bool,
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("remote-studio: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [arg] if arg == "--help" || arg == "-h" => println!("{USAGE}"),
+        [command, rate, frames] if command == "timing-check" => {
+            let sample_rate = rate
+                .parse::<NonZeroU32>()
+                .map_err(|_| "sample rate must be a positive 32-bit integer")?;
+            let block_frames = frames
+                .parse::<NonZeroU32>()
+                .map_err(|_| "block size must be a positive 32-bit integer")?;
+            let mut output = BufWriter::new(io::stdout().lock());
+            timing_check(io::stdin().lock(), &mut output, sample_rate, block_frames)?;
+            output.flush()?;
+        }
+        [command, args @ ..] if command == "serve" => serve_command(args)?,
+        [command, endpoint, path] if command == "play" => {
+            let endpoint = endpoint.parse()?;
+            let (events, skipped) = midi_file::load(std::fs::File::open(path)?)?;
+            if skipped > 0 {
+                eprintln!("remote-studio: skipped {skipped} unsupported MIDI messages");
+            }
+            client::play(endpoint, &events)?;
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+fn serve_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let mut args = args.iter().map(String::as_str).peekable();
+    let mut options = ServeOptions::default();
+    while let Some(flag) = args.peek().copied().filter(|arg| arg.starts_with("--")) {
+        args.next();
+        match flag {
+            "--editor" => options.show_editor = true,
+            "--choose-output" => options.choose_output = true,
+            "--output-device" if options.output_device.is_none() => {
+                options.output_device = Some(
+                    args.next()
+                        .filter(|name| !name.is_empty() && !name.starts_with("--"))
+                        .ok_or("--output-device requires an output device name")?,
+                );
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    if options.choose_output && options.output_device.is_some() {
+        return Err("Choose either --choose-output or --output-device".into());
+    }
+    let address = args.next().ok_or(USAGE)?;
+    let plugin = args.next().ok_or(USAGE)?;
+    let preset = args.next();
+    if args.next().is_some() {
+        return Err(USAGE.into());
+    }
+    serve(address, plugin, preset, options)
+}
+
+#[cfg(all(target_os = "macos", feature = "audio"))]
+fn serve(
+    address: &str,
+    plugin: &str,
+    preset: Option<&str>,
+    options: ServeOptions<'_>,
+) -> Result<(), Box<dyn Error>> {
+    use std::path::Path;
+    let address = address.parse::<std::net::SocketAddr>()?;
+    server::serve(address, Path::new(plugin), preset.map(Path::new), options)
+}
+
+#[cfg(not(all(target_os = "macos", feature = "audio")))]
+fn serve(_: &str, _: &str, _: Option<&str>, _: ServeOptions<'_>) -> Result<(), Box<dyn Error>> {
+    Err("serve requires macOS and a build with the audio feature".into())
+}
+
+fn timing_check(
+    input: impl Read,
+    output: &mut impl Write,
+    sample_rate: NonZeroU32,
+    block_frames: NonZeroU32,
+) -> Result<(), Box<dyn Error>> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("timing-check input exceeds 1 MiB".into());
+    }
+    let events = parse_events(std::str::from_utf8(&bytes)?)?;
+    let schedule = Schedule::new(events, sample_rate)?;
+    write_schedule(output, &schedule, block_frames)?;
+    Ok(())
+}
+
+fn parse_events(input: &str) -> Result<Vec<TimedEvent>, Box<dyn Error>> {
+    let mut events = Vec::new();
+    for (index, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event = parse_event(line).map_err(|error| format!("line {}: {error}", index + 1))?;
+        events.push(event);
+    }
+    Ok(events)
+}
+
+fn parse_event(line: &str) -> Result<TimedEvent, Box<dyn Error>> {
+    let mut fields = line.split_ascii_whitespace();
+    let missing_field = "expected timestamp_us status data1 data2";
+    let timestamp_us = fields.next().ok_or(missing_field)?.parse()?;
+    let status: u8 = fields.next().ok_or(missing_field)?.parse()?;
+    let data1: u8 = fields.next().ok_or(missing_field)?.parse()?;
+    let data2: u8 = fields.next().ok_or(missing_field)?.parse()?;
+    if fields.next().is_some() {
+        return Err(missing_field.into());
+    }
+    if !valid_midi([status, data1, data2]) {
+        return Err("expected a MIDI Note Off, Note On, or Control Change with 7-bit data".into());
+    }
+    Ok(TimedEvent {
+        timestamp_us,
+        midi: [status, data1, data2],
+    })
+}
+
+fn write_schedule(
+    output: &mut impl Write,
+    schedule: &Schedule,
+    block_frames: NonZeroU32,
+) -> io::Result<()> {
+    let frames_per_block = u64::from(block_frames.get());
+    let mut remaining = schedule.events();
+    while let Some(next) = remaining.first() {
+        let block_start = next.frame - next.frame % frames_per_block;
+        let block = schedule.block(block_start, block_frames);
+        for event in block {
+            let offset = event.frame - block_start;
+            let [status, data1, data2] = event.midi;
+            writeln!(
+                output,
+                "frame={} block_start={block_start} offset={offset} midi={status:02x} {data1:02x} {data2:02x}",
+                event.frame
+            )?;
+        }
+        remaining = &remaining[block.len()..];
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_check_reports_simultaneous_offsets_and_block_boundary() {
+        let input = "1000 144 60 96\n1000 144 64 96\n2000 128 60 0\n";
+        let mut output = Vec::new();
+        timing_check(
+            input.as_bytes(),
+            &mut output,
+            48_000.try_into().unwrap(),
+            96.try_into().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "frame=48 block_start=0 offset=48 midi=90 3c 60\n",
+                "frame=48 block_start=0 offset=48 midi=90 40 60\n",
+                "frame=96 block_start=96 offset=0 midi=80 3c 00\n"
+            )
+        );
+    }
+
+    #[test]
+    fn malformed_midi_reports_the_input_line() {
+        let error = parse_events("0 144 60 96\n\n1 176 64 128\n").unwrap_err();
+        assert!(error.to_string().starts_with("line 3:"), "{error}");
+    }
+
+    #[test]
+    fn timing_check_rejects_input_over_the_limit() {
+        let input = io::repeat(b' ').take(MAX_INPUT_BYTES as u64 + 1);
+        let mut output = Vec::new();
+        let error = timing_check(
+            input,
+            &mut output,
+            48_000.try_into().unwrap(),
+            96.try_into().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "timing-check input exceeds 1 MiB");
+        assert!(output.is_empty());
+    }
+}

@@ -1,0 +1,29 @@
+[package]
+name = "remote-studio-technology"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+authors = ["Shisei Hanai <ruimo.uno@gmail.com>"]
+description = "Remote instrument hosting with sample-accurate event scheduling"
+license = "Apache-2.0"
+repository = "https://github.com/ruimo/remote-studio-technology"
+default-run = "remote-studio"
+
+[[bin]]
+name = "remote-studio"
+path = "src/main.rs"
+
+[features]
+default = ["audio"]
+audio = ["dep:cpal", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:rtrb", "dep:vst3-host"]
+
+[dependencies]
+midly = { version = "0.5", default-features = false, features = ["std", "strict"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = { version = "0.18", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSDate", "NSString"], optional = true }
+rtrb = { version = "0.3", optional = true }
+vst3-host = { version = "0.12", default-features = false, optional = true }
