@@ -47,7 +47,9 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 
 ### Publish a release
 
-Set the release version in `Cargo.toml` and update `Cargo.lock`. On the default branch, open **Actions → release → Run workflow**. The workflow creates the matching `v<version>` tag, builds the four binaries, publishes the crate to crates.io using the `CRATES_IO_TOKEN` Actions secret, and uploads the archives to GitHub Releases. An existing tag can also trigger the workflow when pushed; it must match the Cargo package version.
+Open **Actions → release → Run workflow** on the default branch. Choose `patch`, `minor`, or `major` to bump the version in `Cargo.toml` and `Cargo.lock`, or choose `current` to use the version already in `Cargo.toml`.
+
+The workflow creates the matching `v<version>` tag, builds the four binaries, publishes the crate to crates.io using the `CRATES_IO_TOKEN` Actions secret, and uploads the archives to GitHub Releases. An existing tag can also trigger the workflow when pushed; it must match the Cargo package version.
 
 After publishing the latest GitHub release, the workflow updates the dependency examples on the default branch. The release and crates.io badges track the published versions automatically.
 
@@ -184,7 +186,9 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 
 #### リリースする
 
-`Cargo.toml` のバージョンと `Cargo.lock` を更新したら、既定ブランチで **Actions → release → Run workflow** を実行します。ワークフローは対応する `v<バージョン>` タグの作成、4 種類のバイナリのビルド、Actions シークレット `CRATES_IO_TOKEN` を使った crates.io へのクレート公開、GitHub Releases へのアーカイブ公開を行います。タグを手動で push して起動する場合は、タグを Cargo パッケージのバージョンと一致させてください。
+既定ブランチで **Actions → release → Run workflow** を開きます。`patch`、`minor`、`major` のいずれかを選ぶと `Cargo.toml` と `Cargo.lock` のバージョンが更新されます。`Cargo.toml` に記載済みのバージョンを使う場合は `current` を選びます。
+
+ワークフローは対応する `v<バージョン>` タグの作成、4 種類のバイナリのビルド、Actions シークレット `CRATES_IO_TOKEN` を使った crates.io へのクレート公開、GitHub Releases へのアーカイブ公開を行います。タグを手動で push して起動する場合は、タグを Cargo パッケージのバージョンと一致させてください。
 
 GitHub で最新リリースを公開すると、ワークフローは既定ブランチの依存関係の記述例を更新します。GitHub Releases と crates.io のバッジは、それぞれの公開バージョンに自動で追従します。
 

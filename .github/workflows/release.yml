@@ -2,6 +2,17 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (relative to Cargo.toml)
+        type: choice
+        required: true
+        default: current
+        options:
+          - current
+          - patch
+          - minor
+          - major
   push:
     tags:
       - 'v*'
@@ -20,6 +31,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -31,11 +43,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VERSION_CHOICE: ${{ inputs.version }}
         run: |
           version=$(cargo +stable metadata --locked --no-deps --format-version 1 |
             jq -er '.packages[] | select(.name == "remote-studio-technology") | .version')
-          tag="v$version"
           commit=$(git rev-parse HEAD)
+          tag="v$version"
+
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
               echo "::error::Tag $GITHUB_REF_NAME does not match the Cargo.toml version ($tag)."
@@ -46,20 +60,64 @@ jobs:
               echo "::error::Run release from the default branch ($DEFAULT_BRANCH)."
               exit 1
             fi
+
+            if [[ "$VERSION_CHOICE" != current ]]; then
+              if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+                echo "::error::Cannot bump $version automatically. Set the version in Cargo.toml and choose current."
+                exit 1
+              fi
+              major=${BASH_REMATCH[1]}
+              minor=${BASH_REMATCH[2]}
+              patch=${BASH_REMATCH[3]}
+              case "$VERSION_CHOICE" in
+                patch) version="$major.$minor.$((patch + 1))" ;;
+                minor) version="$major.$((minor + 1)).0" ;;
+                major) version="$((major + 1)).0.0" ;;
+                *)
+                  echo "::error::Unknown version choice: $VERSION_CHOICE"
+                  exit 1
+                  ;;
+              esac
+              tag="v$version"
+              sed -i -E "/^\[package\]/,/^\[/{s/^version = \"[^\"]+\"$/version = \"$version\"/;}" Cargo.toml
+              cargo +stable update --workspace
+              if [[ $(cargo +stable pkgid --locked) != *"@$version" ]]; then
+                echo "::error::Could not set the package version to $version."
+                exit 1
+              fi
+              git add Cargo.toml Cargo.lock
+            fi
+
             existing=$(git ls-remote --refs origin "refs/tags/$tag")
-            if [[ -z "$existing" ]]; then
-              gh api --method POST "repos/$GH_REPO/git/refs" \
-                -f ref="refs/tags/$tag" -f sha="$commit" --silent
-            else
+            if [[ -n "$existing" ]]; then
               git fetch --no-tags origin "refs/tags/$tag"
-              if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$commit" ]]; then
+              tagged_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+              if [[ "$VERSION_CHOICE" == current && "$tagged_commit" == "$commit" ]]; then
+                echo "$tag already points to this commit."
+              elif [[ "$VERSION_CHOICE" != current &&
+                      "$(git show -s --format=%P "$tagged_commit")" == "$commit" &&
+                      "$(git rev-parse "$tagged_commit^{tree}")" == "$(git write-tree)" ]]; then
+                # A rerun starts from the original checkout; reuse its release commit.
+                commit=$tagged_commit
+              else
                 echo "::error::$tag already points to a different commit. Use a new version."
                 exit 1
               fi
+            elif [[ "$VERSION_CHOICE" == current ]]; then
+              gh api --method POST "repos/$GH_REPO/git/refs" \
+                -f ref="refs/tags/$tag" -f sha="$commit" --silent
+            else
+              git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m "Release $tag"
+              commit=$(git rev-parse HEAD)
+              git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                push --atomic origin "HEAD:refs/heads/$DEFAULT_BRANCH" "HEAD:refs/tags/$tag"
             fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.target }})
@@ -86,6 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
       - name: Build release binary
@@ -155,6 +214,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
       - name: Check whether the crate version is already published
