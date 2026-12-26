@@ -68,7 +68,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: macos-15
+          - runner: ubuntu-24.04
             target: aarch64-apple-darwin
             extension: tar.gz
           - runner: macos-15-intel
@@ -89,18 +89,47 @@ jobs:
           persist-credentials: false
 
       - name: Build release binary
+        if: matrix.target != 'aarch64-apple-darwin'
         shell: bash
         run: |
           rustup update stable --no-self-update
           rustup target add --toolchain stable "$RUST_TARGET"
           cargo +stable build --locked --release --target "$RUST_TARGET" --bin remote-studio
 
+      - name: Cross-build Apple Silicon binary
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        env:
+          ZIGBUILD_IMAGE: ghcr.io/rust-cross/cargo-zigbuild@sha256:e98041d7748fa23021dc2ceabd710cf86548bdec7e934da7cc6c152f15566e69
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          # The image's bundled SDK lacks CoreAudio symbols used by cpal.
+          sdk_dir="$RUNNER_TEMP/macos-sdk"
+          sdk_archive="$sdk_dir/MacOSX15.5.sdk.tar.xz"
+          mkdir -p "$sdk_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/joseluisq/macosx-sdks/releases/download/15.5/MacOSX15.5.sdk.tar.xz \
+            --output "$sdk_archive"
+          printf '%s  %s\n' c15cf0f3f17d714d1aa5a642da8e118db53d79429eb015771ba816aa7c6c1cbd "$sdk_archive" |
+            sha256sum --check
+          tar -xJf "$sdk_archive" -C "$sdk_dir"
+
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --env MACOSX_DEPLOYMENT_TARGET --env SDKROOT=/opt/MacOSX15.5.sdk \
+            --volume "$sdk_dir/MacOSX15.5.sdk:/opt/MacOSX15.5.sdk:ro" \
+            --volume "$GITHUB_WORKSPACE:/io" --workdir /io "$ZIGBUILD_IMAGE" \
+            cargo zigbuild --locked --release --target "$RUST_TARGET" --bin remote-studio
+
       - name: Package macOS or Linux binary
         if: runner.os != 'Windows'
         shell: bash
         run: |
           binary_dir="target/$RUST_TARGET/release"
-          "$binary_dir/remote-studio" --help
+          if [[ "$RUST_TARGET" == aarch64-apple-darwin ]]; then
+            file -b "$binary_dir/remote-studio" | grep -E '^Mach-O 64-bit (arm64 executable|executable arm64)([[:space:],]|$)'
+          else
+            "$binary_dir/remote-studio" --help
+          fi
           tar -czf "$ARCHIVE" LICENSE -C "$binary_dir" remote-studio
 
       - name: Package Windows binary
