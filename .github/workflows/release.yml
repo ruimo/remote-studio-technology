@@ -195,3 +195,42 @@ jobs:
           else
             gh release create --verify-tag --generate-notes -- "$TAG" dist/remote-studio-*
           fi
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          path: default-branch
+
+      - name: Update the README dependency examples
+        working-directory: default-branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          latest_tag=$(gh release view --json tagName --jq .tagName)
+          if [[ "$latest_tag" != "$TAG" ]]; then
+            echo "Leaving README.md on the latest release ($latest_tag)."
+            exit 0
+          fi
+
+          example='^(remote-studio-technology = \{ version = ")[^"]+(", default-features = false \})$'
+          if [[ $(grep -cE "$example" README.md) != 2 ]]; then
+            echo "::error::Expected two dependency examples in README.md."
+            exit 1
+          fi
+          sed -i -E "s/$example/\1${VERSION}\2/" README.md
+          if git diff --quiet -- README.md; then
+            echo "README.md already uses $VERSION."
+            exit 0
+          fi
+
+          base64 -w0 README.md |
+            jq -Rs --arg message "Update README dependency version to $VERSION" \
+              --arg sha "$(git rev-parse HEAD:README.md)" --arg branch "$DEFAULT_BRANCH" \
+              '{message: $message, content: ., sha: $sha, branch: $branch}' |
+            gh api --method PUT "repos/$GH_REPO/contents/README.md" --input - --silent

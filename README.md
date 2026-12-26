@@ -1,5 +1,10 @@
 # Remote Studio Technology (RST)
 
+[![GitHub Release](https://img.shields.io/github/v/release/ruimo/remote-studio-technology)](https://github.com/ruimo/remote-studio-technology/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/remote-studio-technology)](https://crates.io/crates/remote-studio-technology)
+[![docs.rs](https://img.shields.io/docsrs/remote-studio-technology)](https://docs.rs/remote-studio-technology)
+[![License](https://img.shields.io/crates/l/remote-studio-technology)](LICENSE)
+
 [日本語](#日本語)
 
 Remote instrument hosting with sample-accurate event scheduling.
@@ -43,6 +48,8 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 ### Publish a release
 
 Set the release version in `Cargo.toml` and update `Cargo.lock`. On the default branch, open **Actions → release → Run workflow**. The workflow creates the matching `v<version>` tag, builds the four binaries, publishes the crate to crates.io using the `CRATES_IO_TOKEN` Actions secret, and uploads the archives to GitHub Releases. An existing tag can also trigger the workflow when pushed; it must match the Cargo package version.
+
+After publishing the latest GitHub release, the workflow updates the dependency examples on the default branch. The release and crates.io badges track the published versions automatically.
 
 ## Play a MIDI file
 
@@ -100,10 +107,10 @@ For a Rust sequencer such as Klavier, add the `remote-studio-technology` library
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.2", default-features = false }
+remote-studio-technology = { version = "0.2.0", default-features = false }
 ```
 
-To use a local checkout, replace `version = "0.2"` with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
+To use a local checkout, replace the `version` field with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
 
 ```rust
 use remote_studio_technology::client::{Client, TimedEvent};
@@ -179,6 +186,8 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 
 `Cargo.toml` のバージョンと `Cargo.lock` を更新したら、既定ブランチで **Actions → release → Run workflow** を実行します。ワークフローは対応する `v<バージョン>` タグの作成、4 種類のバイナリのビルド、Actions シークレット `CRATES_IO_TOKEN` を使った crates.io へのクレート公開、GitHub Releases へのアーカイブ公開を行います。タグを手動で push して起動する場合は、タグを Cargo パッケージのバージョンと一致させてください。
 
+GitHub で最新リリースを公開すると、ワークフローは既定ブランチの依存関係の記述例を更新します。GitHub Releases と crates.io のバッジは、それぞれの公開バージョンに自動で追従します。
+
 ### MIDI ファイルを再生する
 
 Avahiに対応しているので、同じ LAN 上の別のマシンから、受信側の IP アドレスを調べずに MIDI ファイルを送れます。
@@ -235,10 +244,10 @@ Klavier などの Rust 製シーケンサーからは、受信側の音声機能
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.2", default-features = false }
+remote-studio-technology = { version = "0.2.0", default-features = false }
 ```
 
-ローカルのチェックアウトを使う場合は、`version = "0.2"` を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
+ローカルのチェックアウトを使う場合は、`version` の指定を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
 
 ```rust
 use remote_studio_technology::client::{Client, TimedEvent};
