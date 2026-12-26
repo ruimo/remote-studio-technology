@@ -45,6 +45,17 @@ To build from source with a current stable Rust toolchain:
 cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 ```
 
+### If macOS can't verify `remote-studio`
+
+macOS may block the downloaded binary with a warning such as “Apple could not verify ‘remote-studio’ is free of malware that may harm your Mac or compromise your privacy.” If you downloaded it from the official GitHub Releases page, run these commands in the directory containing the extracted `remote-studio` binary:
+
+```sh
+xattr -d com.apple.quarantine ./remote-studio
+./remote-studio --help
+```
+
+This removes the quarantine attribute from that file only. Alternatively, after trying to run the binary, go to **System Settings → Privacy & Security** and choose **Open Anyway** if it appears. If macOS reports that it detected malware or that the file is damaged, leave it blocked.
+
 ### Publish a release
 
 Open **Actions → release → Run workflow** on the default branch. Choose `patch`, `minor`, or `major` to bump the version in `Cargo.toml` and `Cargo.lock`, or choose `current` to use the version already in `Cargo.toml`.
@@ -183,6 +194,17 @@ RST の受信機はタイムスタンプが付いた演奏イベントをネッ�
 ```sh
 cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 ```
+
+#### macOS で「remote-studio を確認できない」と表示される場合
+
+「Apple が `remote-studio` にマルウェアが含まれていないことを確認できませんでした」といった警告が表示される場合があります。公式の GitHub Releases からダウンロードしたことを確認し、展開した `remote-studio` があるフォルダで次を実行します。
+
+```sh
+xattr -d com.apple.quarantine ./remote-studio
+./remote-studio --help
+```
+
+削除されるのは、このファイルの隔離属性だけです。起動を試したあと、**システム設定 → プライバシーとセキュリティ** に **このまま開く** が表示されていれば、そこから許可することもできます。マルウェアが検出された場合や、ファイルが壊れていると表示された場合は、この手順で開かないでください。
 
 #### リリースする
 
