@@ -39,14 +39,19 @@ jobs:
 
       - name: Create or verify the tag
         id: tag
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           VERSION_CHOICE: ${{ inputs.version }}
         run: |
-          version=$(cargo +stable metadata --locked --no-deps --format-version 1 |
-            jq -er '.packages[] | select(.name == "remote-studio-technology") | .version')
+          package_version() {
+            cargo +stable metadata --locked --no-deps --format-version 1 |
+              jq -er '.packages[] | select(.name == "remote-studio-technology") | .version'
+          }
+
+          version=$(package_version)
           commit=$(git rev-parse HEAD)
           tag="v$version"
 
@@ -81,7 +86,7 @@ jobs:
               tag="v$version"
               sed -i -E "/^\[package\]/,/^\[/{s/^version = \"[^\"]+\"$/version = \"$version\"/;}" Cargo.toml
               cargo +stable update --workspace
-              if [[ $(cargo +stable pkgid --locked) != *"@$version" ]]; then
+              if [[ $(package_version) != "$version" ]]; then
                 echo "::error::Could not set the package version to $version."
                 exit 1
               fi
