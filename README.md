@@ -32,7 +32,7 @@ The RST receiver takes in timestamped performance events over the network and sc
 
 ## Install
 
-Download the archive for your platform from [GitHub Releases](https://github.com/ruimo/remote-studio-technology/releases) and extract `remote-studio` (Windows: `remote-studio.exe`). Binaries are available for macOS (Apple Silicon and Intel), Linux (x86-64), and Windows (x86-64). The `serve` command requires macOS; `play` and `timing-check` work on all three platforms.
+Download the archive for your platform from [GitHub Releases](https://github.com/ruimo/remote-studio-technology/releases) and extract `remote-studio` (Windows: `remote-studio.exe`). Binaries are available for macOS (Apple Silicon and Intel), Linux (x86-64), and Windows (x86-64). The `serve` command requires macOS; `discover`, `play`, and `timing-check` work on all three platforms.
 
 To build from source with a current stable Rust toolchain:
 
@@ -46,31 +46,78 @@ Push a tag starting with `v` (for example, `git tag v0.1.0 && git push origin v0
 
 ## Play a MIDI file
 
+You can send a MIDI file from another machine on the same LAN without looking up the receiver's IP address.
+
 1. On the Mac, start `remote-studio` with a VST3 instrument installed on that machine:
 
    ```sh
-   remote-studio serve 127.0.0.1:47131 '/Library/Audio/Plug-Ins/VST3/Your Instrument.vst3'
+   remote-studio serve '/Library/Audio/Plug-Ins/VST3/Your Instrument.vst3'
    ```
 
-2. In another terminal, send a MIDI file:
+2. On the sending machine, send a MIDI file:
 
    ```sh
-   remote-studio play 127.0.0.1:47131 /path/to/performance.mid
+   remote-studio play /path/to/performance.mid
    ```
 
-   Press Ctrl+C in the sender to disconnect and stop playback. To send from another machine, use the Mac's LAN IP in both commands instead of `127.0.0.1`. Use a trusted LAN: the receiver accepts plain TCP connections without authentication.
+   Press Ctrl+C in the sender to disconnect and stop playback. Use a trusted LAN: the receiver accepts plain TCP connections without authentication.
 
 The sender reads Standard MIDI File format 0 or 1 with ticks-per-beat timing (up to 16 MiB). It follows tempo changes and sends Note On, Note Off, and Control Change. Other MIDI messages, including program changes, pitch bends, and SysEx, are skipped with a count. The instrument and its sound are selected on the Mac; Control Change depends on the instrument's VST3 MIDI mappings.
 
+### Find a receiver on the LAN
+
+With no address, `serve` listens on all IPv4 interfaces (`0.0.0.0:47131`) and advertises via mDNS/DNS-SD (`_remote-studio._tcp`). With no address, `play` connects when exactly one receiver is discovered. If none are found or several are found, check the list on the sending machine:
+
+```text
+$ remote-studio discover
+192.168.1.20:47131    Remote Studio (studio-mac:47131)
+```
+
+The first column is the address to pass to `play`. For the example above, run `remote-studio play 192.168.1.20:47131 /path/to/performance.mid`. With Avahi, you can also browse using `avahi-browse -rt _remote-studio._tcp`. If the sender can resolve `.local` names, you can pass the Mac's local hostname and port directly, for example `remote-studio play studio-mac.local:47131 /path/to/performance.mid`.
+
+Set a receiver name with `remote-studio serve --name 'Studio Piano' /path/to/instrument.vst3`. The name appears in `discover` and Avahi as the advertised service name. Avahi preserves non-ASCII characters as escaped bytes in the `name` TXT field. The receiver also sends the name in `hello`, and `play` displays it on connection. Names can contain spaces and are limited to 63 UTF-8 bytes.
+
+To choose the receiver's bind address, put it before the instrument path in `serve`. A specific LAN address is also advertised. For playback on the same Mac only, specify `127.0.0.1:47131` in both `serve` and `play`; the receiver will not advertise.
+
 ### Instrument sound and output
 
-- Append a `.vstpreset` file after the instrument path to load a sound at startup.
+To start with a saved sound, pass the path to a `.vstpreset` file as a separate argument after the `.vst3` path. The `.vst3` is the instrument itself; the `.vstpreset` stores the sound settings for that instrument.
+
+```sh
+remote-studio serve \
+  '/Library/Audio/Plug-Ins/VST3/Your Instrument.vst3' \
+  "$HOME/Documents/Warm Piano.vstpreset"
+```
+
+Replace both paths with the actual paths on the Mac running `serve`. Quote any path that contains spaces. Use a `.vstpreset` made for that instrument, for example one saved from a DAW that supports exporting VST3 presets. If you omit the preset path, the instrument starts with its initial settings.
+
 - Use `serve --editor` to open the instrument's native window. Closing it stops the receiver.
 - The Mac's default stereo device is used unless you pass `--choose-output` to pick one interactively, or `--output-device 'Exact Device Name'` to select one by name.
 
 ### Connect another client
 
-See [the wire protocol](PROTOCOL.md) and its Protobuf schema to integrate a sequencer. The `remote_studio_technology::protocol::binary` Rust module exposes the binary framing and message types.
+For a Rust sequencer such as Klavier, add the `remote-studio-technology` library with the receiver's audio feature disabled. Once version 0.2.0 is on crates.io:
+
+```toml
+[dependencies]
+remote-studio-technology = { version = "0.2", default-features = false }
+```
+
+To use a local checkout before publication, replace `version = "0.2"` with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
+
+```rust
+use remote_studio_technology::client::{Client, TimedEvent};
+
+let client = Client::connect("studio-mac.local:47131", "Klavier")?;
+client.play(&[
+    TimedEvent { timestamp_us: 0, midi: [0x90, 60, 96] },
+    TimedEvent { timestamp_us: 500_000, midi: [0x80, 60, 0] },
+])?;
+```
+
+`Client::connect` exchanges greetings. `Client::play` sends the events, keeps the connection alive, and blocks until playback finishes or an error occurs. Connect again for each run.
+
+For low-level access, `remote_studio_technology::protocol::binary` exposes framing and message types. For other languages, see [the wire protocol](PROTOCOL.md) and its Protobuf schema.
 
 ## Diagnostics
 
@@ -120,7 +167,7 @@ RST の受信機はタイムスタンプが付いた演奏イベントをネッ�
 
 ### インストール
 
-[GitHub Releases](https://github.com/ruimo/remote-studio-technology/releases) からお使いの環境向けのアーカイブをダウンロードし、`remote-studio`（Windows では `remote-studio.exe`）を取り出します。macOS（Apple Silicon・Intel）、Linux（x86-64）、Windows（x86-64）向けのバイナリがあります。`serve` は macOS 専用です。`play` と `timing-check` はどの環境でも使えます。
+[GitHub Releases](https://github.com/ruimo/remote-studio-technology/releases) からお使いの環境向けのアーカイブをダウンロードし、`remote-studio`（Windows では `remote-studio.exe`）を取り出します。macOS（Apple Silicon・Intel）、Linux（x86-64）、Windows（x86-64）向けのバイナリがあります。`serve` は macOS 専用です。`discover`、`play`、`timing-check` はどの環境でも使えます。
 
 ソースからインストールする場合は、最新の安定版 Rust で次を実行します。
 
@@ -134,31 +181,78 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 
 ### MIDI ファイルを再生する
 
+Avahiに対応しているので、同じ LAN 上の別のマシンから、受信側の IP アドレスを調べずに MIDI ファイルを送れます。
+
 1. Mac にインストール済みの VST3 音源を指定して、受信機を起動します。
 
    ```sh
-   remote-studio serve 127.0.0.1:47131 '/Library/Audio/Plug-Ins/VST3/Your Instrument.vst3'
+   remote-studio serve '/Library/Audio/Plug-Ins/VST3/Your Instrument.vst3'
    ```
 
-2. 別のターミナルから MIDI ファイルを送ります。
+2. 送信側のマシンで MIDI ファイルを送ります。
 
    ```sh
-   remote-studio play 127.0.0.1:47131 /path/to/performance.mid
+   remote-studio play /path/to/performance.mid
    ```
 
-   送信側で Ctrl+C を押すと、接続が切れて再生が止まります。別のマシンから送る場合は、両方のコマンドの `127.0.0.1` を Mac の LAN 内 IP アドレスに置き換えます。通信は認証のない平文 TCP なので、信頼できる LAN 内で使ってください。
+   送信側で Ctrl+C を押すと、接続が切れて再生が止まります。通信は認証のない平文 TCP なので、信頼できる LAN 内で使ってください。
 
 送信できるのは、時間分解能が拍あたりの tick 数で指定された Standard MIDI File のフォーマット 0 または 1（最大 16 MiB）です。テンポ変更に従い、Note On、Note Off、Control Change を送ります。プログラムチェンジやピッチベンド、SysEx などは送らず、省略した件数を表示します。音源と音色は Mac 側で選びます。Control Change が使えるかは、音源の VST3 MIDI マッピングによります。
 
+#### LAN 上の受信機を探す
+
+アドレスを省略すると、`serve` はすべての IPv4 インターフェイス（`0.0.0.0:47131`）で待ち受け、mDNS/DNS-SD でサービス（`_remote-studio._tcp`）を広告します。`play` は、アドレスを省略したときに受信機が 1 台だけ見つかれば自動で接続します。見つからない場合や複数台ある場合は、送信側で一覧を確認できます。
+
+```text
+$ remote-studio discover
+192.168.1.20:47131    Remote Studio (studio-mac:47131)
+```
+
+左端のアドレスを `play` に指定します。上の表示例なら、`remote-studio play 192.168.1.20:47131 /path/to/performance.mid` です。Avahi でも `avahi-browse -rt _remote-studio._tcp` で確認できます。送信側で `.local` の名前を解決できる場合は、`remote-studio play studio-mac.local:47131 /path/to/performance.mid` のように、Mac のローカルホスト名とポートを直接指定できます。
+
+`remote-studio serve --name '第1スタジオ Piano' /path/to/instrument.vst3` のように受信機の名前を指定できます。指定した名前は `discover` と Avahi にサービス名として表示されます。Avahi の詳細出力では、TXT レコードの `name` に日本語などの文字がエスケープされた形で表示されます。受信機は同じ名前を [`hello`](PROTOCOL.md#接続とフレーム形式) で返し、`play` は接続時にその名前を表示します。名前には空白を含められ、UTF-8 で最大 63 バイトです。
+
+待ち受けアドレスを指定するには、`serve` の音源パスの前に追加します。LAN 内 IP アドレスを指定した場合も広告します。同じ Mac の中だけで再生する場合は、`serve` と `play` の両方に `127.0.0.1:47131` を指定します。この場合は広告しません。
+
 #### 音色とオーディオ出力を選ぶ
 
-- 起動時に音色を読み込むには、音源のパスの後ろに `.vstpreset` ファイルを指定します。
+保存済みの音色で起動するには、`serve` コマンドの `.vst3` のパスに続けて、`.vstpreset` のパスを別の引数として指定します。`.vst3` は音源プラグイン本体、`.vstpreset` はその音源の音色設定を保存したファイルです。
+
+```sh
+remote-studio serve \
+  '/Library/Audio/Plug-Ins/VST3/Your Instrument.vst3' \
+  "$HOME/Documents/Warm Piano.vstpreset"
+```
+
+上の 2 つのパスは、`serve` を実行する Mac 上の実際のパスに置き換えてください。空白を含むパスは、例のように引用符で囲みます。プリセットは指定した音源用のものを使ってください。たとえば、VST3 プリセットの書き出しに対応した DAW で、同じ音源の音色を `.vstpreset` として保存できます。プリセットのパスを省略すると、音源は初期状態で起動します。
+
 - 音源のウィンドウを開くには `serve --editor` を使います。ウィンドウを閉じると受信機も終了します。
 - 既定では Mac のステレオ出力を使います。起動時に一覧から選ぶには `--choose-output`、名前で指定するには `--output-device '出力デバイスの正確な名前'` を使います。
 
 #### 他のクライアントから接続する
 
-他のシーケンサーから接続するには、[通信プロトコル仕様](PROTOCOL.md)と Protobuf スキーマを参照してください。Rust からは `remote_studio_technology::protocol::binary` モジュールのフレーム処理とメッセージ型を使えます。
+Klavier などの Rust 製シーケンサーからは、受信側の音声機能を無効にして `remote-studio-technology` を依存関係に追加します。バージョン 0.2.0 が crates.io に公開された後は、次のように書けます。
+
+```toml
+[dependencies]
+remote-studio-technology = { version = "0.2", default-features = false }
+```
+
+公開前にローカルで使う場合は、`version = "0.2"` を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
+
+```rust
+use remote_studio_technology::client::{Client, TimedEvent};
+
+let client = Client::connect("studio-mac.local:47131", "Klavier")?;
+client.play(&[
+    TimedEvent { timestamp_us: 0, midi: [0x90, 60, 96] },
+    TimedEvent { timestamp_us: 500_000, midi: [0x80, 60, 0] },
+])?;
+```
+
+`Client::connect` が接続と挨拶の交換を行い、`Client::play` がイベントを送信して接続を維持し、再生が完了するかエラーになるまで待ちます。次の演奏には新しい接続を使います。
+
+フレーム処理やメッセージ型を直接使う場合は `remote_studio_technology::protocol::binary` を、他の言語から接続する場合は [通信プロトコル仕様](PROTOCOL.md)と Protobuf スキーマを参照してください。
 
 ### タイミング診断
 

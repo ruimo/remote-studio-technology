@@ -53,6 +53,8 @@ After receiving `playing`, the client can send the following messages with the s
 
 The `protocol_version` field identifies the RST wire protocol version. The `.proto` file's `syntax = "proto3"` selects the Protocol Buffers schema syntax and is independent of the version sent in `hello`.
 
+`remote-studio serve --name <name>` sends the configured name in the receiver's `hello.name`. When LAN discovery is enabled, it also uses that name as the DNS-SD service instance name and the `name` TXT value for `_remote-studio._tcp`. The CLI limits `--name` to 63 UTF-8 bytes for DNS-SD. If `--name` is omitted, the receiver sends `remote-studio-receiver` in `hello.name`. The Protobuf schema and protocol version are unchanged.
+
 For a nonzero unsupported protocol version in `hello`, the receiver sends `Frame.error` instead of its own `hello`, then closes the connection:
 
 | Condition | `Frame.error` string (examples for a receiver at version 3) |
@@ -255,7 +257,8 @@ stateDiagram-v2
 2. クライアントは `protocol_version = 3` とクライアント名を `hello` に入れて送ります。受信機は同じプロトコルバージョンと受信機名を自身の `hello` に入れて返します。エラー時は `error` を返して接続を閉じます。
 
    - `protocol_version` は **RST の通信プロトコルのバージョン**です。メッセージの形式や通信の手順を双方が同じように解釈できるよう、この接続では双方が `3` を送ります。
-   - `name` は **任意の送信側の名前**です。クライアントはクライアント名（例：`Klavier Client`）、受信機は受信機名を送ります。名前は空でない文字列で、空白を含めて構いません。双方で一致させる必要はありません。
+   - `name` は **送信側の名前**です。クライアントはクライアント名（例：`Klavier Client`）、受信機は受信機名を送ります。名前は空でない文字列で、空白を含めて構いません。双方で一致させる必要はありません。
+   - `remote-studio serve --name <name>` で指定した名前は、受信機の `hello.name` に入ります。LAN 広告が有効な場合は、同じ名前を DNS-SD サービス（`_remote-studio._tcp`）のインスタンス名と TXT レコードの `name` にも使います。DNS-SD に合わせて `--name` は UTF-8 で最大 63 バイトです。省略時は `hello.name` に `remote-studio-receiver` を送ります。Protobuf スキーマとプロトコルバージョンは変わりません。
    - `.proto` ファイルの `syntax = "proto3"` は **Protocol Buffers のスキーマ構文**の指定です。これは `hello` で送るバージョン番号とは無関係です。
 
    クライアントが `hello` で未対応のプロトコルバージョンを指定した場合、受信機は自身の `hello` の代わりに `Frame.error` を返し、接続を閉じます。以下は受信機がバージョン 3 の場合の例です。

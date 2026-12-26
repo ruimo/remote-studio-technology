@@ -1,6 +1,6 @@
 [package]
 name = "remote-studio-technology"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Shisei Hanai <ruimo.uno@gmail.com>"]
@@ -15,9 +15,10 @@ path = "src/main.rs"
 
 [features]
 default = ["audio"]
-audio = ["dep:cpal", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:rtrb", "dep:vst3-host"]
+audio = ["dep:cpal", "dep:hostname", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:rtrb", "dep:vst3-host"]
 
 [dependencies]
+mdns-sd = { version = "0.23.1", default-features = false }
 midly = { version = "0.5", default-features = false, features = ["std", "strict"] }
 prost = "0.14"
 
@@ -27,6 +28,7 @@ protoc-bin-vendored = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal = { version = "0.18", optional = true }
+hostname = { version = "0.4", optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSDate", "NSString"], optional = true }

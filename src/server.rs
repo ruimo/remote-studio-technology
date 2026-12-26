@@ -13,6 +13,7 @@ use remote_studio_technology::protocol::{
 
 use super::audio::Audio;
 use super::connection::Session;
+use super::discovery::Discovery;
 use super::ServeOptions;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -23,15 +24,28 @@ pub(super) fn serve(
     preset: Option<&Path>,
     options: ServeOptions<'_>,
 ) -> Result<(), Box<dyn Error>> {
+    let name = options.name;
+    let receiver_name = name.unwrap_or("remote-studio-receiver");
     let (mut audio, editor) = Audio::open(plugin, preset, options)?;
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
-    println!("Listening on {}", listener.local_addr()?);
+    let endpoint = listener.local_addr()?;
+    println!("Listening on {endpoint}");
+    let _advertisement = if endpoint.ip().is_loopback() {
+        None
+    } else {
+        Discovery::advertise(endpoint, name)
+            .map_err(|error| {
+                eprintln!("remote-studio: cannot advertise receiver via mDNS: {error}")
+            })
+            .ok()
+    };
 
     let stopping = AtomicBool::new(false);
     if let Some(mut editor) = editor {
         std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
-            let worker = scope.spawn(|| serve_loop(&listener, &mut audio, &stopping));
+            let worker =
+                scope.spawn(|| serve_loop(&listener, &mut audio, &stopping, receiver_name));
             let editor_result = editor.run(|| worker.is_finished());
             stopping.store(true, Ordering::Relaxed);
             let server_result = worker.join().map_err(|_| "Receiver thread stopped")?;
@@ -40,17 +54,22 @@ pub(super) fn serve(
             Ok(())
         })
     } else {
-        serve_loop(&listener, &mut audio, &stopping)?;
+        serve_loop(&listener, &mut audio, &stopping, receiver_name)?;
         Ok(())
     }
 }
 
-fn serve_loop(listener: &TcpListener, audio: &mut Audio, stopping: &AtomicBool) -> io::Result<()> {
+fn serve_loop(
+    listener: &TcpListener,
+    audio: &mut Audio,
+    stopping: &AtomicBool,
+    receiver_name: &str,
+) -> io::Result<()> {
     while !stopping.load(Ordering::Relaxed) {
         audio.check()?;
         match listener.accept() {
             Ok((mut stream, peer)) => {
-                if let Err(error) = serve_client(&mut stream, audio, stopping) {
+                if let Err(error) = serve_client(&mut stream, audio, stopping, receiver_name) {
                     eprintln!("remote-studio: {peer}: {error}");
                 }
             }
@@ -68,13 +87,14 @@ fn serve_client(
     stream: &mut TcpStream,
     audio: &mut Audio,
     stopping: &AtomicBool,
+    receiver_name: &str,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     stream.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
     let mut input = BufReader::new(stream.try_clone()?);
-    let mut session = Session::accept(&mut input, stream)?;
+    let mut session = Session::accept(&mut input, stream, receiver_name)?;
     let result = serve_session(stream, &mut input, &mut session, audio, stopping);
     if let Err(error) = &result {
         let _ = binary::write_frame(stream, Message::Error(error.to_string()));

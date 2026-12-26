@@ -2,8 +2,9 @@
 
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod audio;
-mod client;
+#[cfg(any(test, all(target_os = "macos", feature = "audio")))]
 mod connection;
+mod discovery;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod editor;
 mod midi_file;
@@ -13,22 +14,30 @@ mod server;
 
 use std::error::Error;
 use std::io::{self, BufWriter, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::num::NonZeroU32;
 use std::process::ExitCode;
 
-use remote_studio_technology::protocol::{valid_midi, TimedEvent};
+use remote_studio_technology::{
+    client::Client,
+    protocol::{valid_midi, TimedEvent},
+};
 use schedule::Schedule;
 
 const USAGE: &str = "Usage: remote-studio timing-check <sample-rate-hz> <block-frames>\n\
     Read timestamp_us status data1 data2 (decimal) from stdin, one MIDI event per line.\n\
-    remote-studio serve [--editor] [--choose-output | --output-device <name>] <bind-ip:port> <instrument.vst3> [preset.vstpreset]\n\
-    Serve a local VST3 instrument (macOS).\n\
-    remote-studio play <ip:port> <file.mid>\n\
-    Send a Standard MIDI File to the receiver.";
+    remote-studio serve [--name <name>] [--editor] [--choose-output | --output-device <name>] [bind-ip:port] <instrument.vst3> [preset.vstpreset]\n\
+    Serve a local VST3 instrument (macOS). Defaults to 0.0.0.0:47131 with LAN advertisement.\n\
+    remote-studio discover\n\
+    List receivers advertised on the local network via mDNS/DNS-SD.\n\
+    remote-studio play [host:port] <file.mid>\n\
+    Send a Standard MIDI File. With no address, discover a single receiver on the LAN.";
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
+const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 47131));
 
 #[derive(Default)]
 struct ServeOptions<'a> {
+    name: Option<&'a str>,
     show_editor: bool,
     output_device: Option<&'a str>,
     choose_output: bool,
@@ -60,16 +69,32 @@ fn run() -> Result<(), Box<dyn Error>> {
             output.flush()?;
         }
         [command, args @ ..] if command == "serve" => serve_command(args)?,
-        [command, endpoint, path] if command == "play" => {
-            let endpoint = endpoint.parse()?;
-            let (events, skipped) = midi_file::load(std::fs::File::open(path)?)?;
-            if skipped > 0 {
-                eprintln!("remote-studio: skipped {skipped} unsupported MIDI messages");
-            }
-            client::play(endpoint, &events)?;
-        }
+        [command] if command == "discover" => discovery::list()?,
+        [command, args @ ..] if command == "play" => play_command(args)?,
         _ => return Err(USAGE.into()),
     }
+    Ok(())
+}
+
+fn play_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let (endpoint, path) = match args {
+        [path] => (None, path),
+        [endpoint, path] => (Some(endpoint), path),
+        _ => return Err(USAGE.into()),
+    };
+    let (events, skipped) = midi_file::load(std::fs::File::open(path)?)?;
+    if skipped > 0 {
+        eprintln!("remote-studio: skipped {skipped} unsupported MIDI messages");
+    }
+    let client_name = "remote-studio-client";
+    let client = if let Some(endpoint) = endpoint {
+        Client::connect(endpoint.as_str(), client_name)?
+    } else {
+        let endpoints = discovery::find_receiver()?;
+        Client::connect(endpoints.as_slice(), client_name)?
+    };
+    eprintln!("Connected to {}", client.receiver_name().escape_debug());
+    client.play(&events)?;
     Ok(())
 }
 
@@ -79,6 +104,19 @@ fn serve_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     while let Some(flag) = args.peek().copied().filter(|arg| arg.starts_with("--")) {
         args.next();
         match flag {
+            "--name" if options.name.is_none() => {
+                let name = args
+                    .next()
+                    .filter(|name| !name.trim().is_empty() && !name.starts_with("--"))
+                    .ok_or("--name requires a receiver name")?;
+                if name.len() > 63 || name.chars().any(char::is_control) {
+                    return Err(
+                        "--name must be at most 63 UTF-8 bytes and contain no control characters"
+                            .into(),
+                    );
+                }
+                options.name = Some(name);
+            }
             "--editor" => options.show_editor = true,
             "--choose-output" => options.choose_output = true,
             "--output-device" if options.output_device.is_none() => {
@@ -94,29 +132,38 @@ fn serve_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     if options.choose_output && options.output_device.is_some() {
         return Err("Choose either --choose-output or --output-device".into());
     }
-    let address = args.next().ok_or(USAGE)?;
-    let plugin = args.next().ok_or(USAGE)?;
-    let preset = args.next();
-    if args.next().is_some() {
-        return Err(USAGE.into());
-    }
+    let (address, plugin, preset) = match (args.next(), args.next(), args.next(), args.next()) {
+        (Some(plugin), None, None, None) => (DEFAULT_BIND, plugin, None),
+        (Some(first), Some(second), None, None) => match first.parse() {
+            Ok(address) => (address, second, None),
+            Err(_) => (DEFAULT_BIND, first, Some(second)),
+        },
+        (Some(address), Some(plugin), Some(preset), None) => {
+            (address.parse()?, plugin, Some(preset))
+        }
+        _ => return Err(USAGE.into()),
+    };
     serve(address, plugin, preset, options)
 }
 
 #[cfg(all(target_os = "macos", feature = "audio"))]
 fn serve(
-    address: &str,
+    address: SocketAddr,
     plugin: &str,
     preset: Option<&str>,
     options: ServeOptions<'_>,
 ) -> Result<(), Box<dyn Error>> {
     use std::path::Path;
-    let address = address.parse::<std::net::SocketAddr>()?;
     server::serve(address, Path::new(plugin), preset.map(Path::new), options)
 }
 
 #[cfg(not(all(target_os = "macos", feature = "audio")))]
-fn serve(_: &str, _: &str, _: Option<&str>, _: ServeOptions<'_>) -> Result<(), Box<dyn Error>> {
+fn serve(
+    _: SocketAddr,
+    _: &str,
+    _: Option<&str>,
+    _: ServeOptions<'_>,
+) -> Result<(), Box<dyn Error>> {
     Err("serve requires macOS and a build with the audio feature".into())
 }
 

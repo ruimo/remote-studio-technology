@@ -72,12 +72,17 @@ pub fn validate_client_hello(message: Message) -> io::Result<()> {
 }
 
 pub fn validate_hello(message: Message) -> io::Result<()> {
+    hello_name(message).map(drop)
+}
+
+/// Validates a greeting and returns the sender's name.
+pub fn hello_name(message: Message) -> io::Result<String> {
     match message {
         Message::Hello(hello) if hello.protocol_version != VERSION => Err(invalid_data(format!(
             "Remote Studio protocol version mismatch: local {VERSION}, peer {:?} uses {}",
             hello.name, hello.protocol_version
         ))),
-        Message::Hello(hello) if !hello.name.is_empty() => Ok(()),
+        Message::Hello(hello) if !hello.name.is_empty() => Ok(hello.name),
         Message::Error(error) => Err(invalid_data(error)),
         _ => Err(invalid_data("Invalid binary protocol greeting")),
     }
