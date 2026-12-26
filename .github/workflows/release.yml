@@ -1,6 +1,7 @@
-name: Release binaries
+name: release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -8,12 +9,61 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
+concurrency: release
 
 jobs:
+  prepare:
+    name: Tag the release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create or verify the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          version=$(cargo +stable metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "remote-studio-technology") | .version')
+          tag="v$version"
+          commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match the Cargo.toml version ($tag)."
+              exit 1
+            fi
+          else
+            if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+              echo "::error::Run release from the default branch ($DEFAULT_BRANCH)."
+              exit 1
+            fi
+            existing=$(git ls-remote --refs origin "refs/tags/$tag")
+            if [[ -z "$existing" ]]; then
+              gh api --method POST "repos/$GH_REPO/git/refs" \
+                -f ref="refs/tags/$tag" -f sha="$commit" --silent
+            else
+              git fetch --no-tags origin "refs/tags/$tag"
+              if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$commit" ]]; then
+                echo "::error::$tag already points to a different commit. Use a new version."
+                exit 1
+              fi
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: prepare
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -69,9 +119,56 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  publish-crate:
+    name: Publish to crates.io
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check whether the crate version is already published
+        id: registry
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          index="$RUNNER_TEMP/crates-index"
+          status=$(curl --silent --show-error --retry 3 --output "$index" --write-out '%{http_code}' \
+            https://index.crates.io/re/mo/remote-studio-technology)
+          case "$status" in
+            200)
+              version_status=$(jq --raw-output --slurp --arg version "$VERSION" '
+                map(select(.vers == $version)) | first |
+                if . == null then "missing" elif .yanked then "yanked" else "published" end
+              ' "$index")
+              case "$version_status" in
+                yanked)
+                  echo "::error::remote-studio-technology $VERSION has been yanked."
+                  exit 1
+                  ;;
+                published)
+                  echo "remote-studio-technology $VERSION is already published."
+                  echo "published=true" >> "$GITHUB_OUTPUT"
+                  ;;
+              esac
+              ;;
+            404) ;;
+            *)
+              echo "::error::crates.io index returned HTTP $status."
+              exit 1
+              ;;
+          esac
+
+      - name: Publish the crate
+        if: steps.registry.outputs.published != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+        run: cargo +stable publish --locked --registry crates-io
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [prepare, publish-crate]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -82,9 +179,19 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Create release with binaries
+      - name: Publish release with binaries
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create --verify-tag --generate-notes -- "$TAG" dist/remote-studio-*
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == "true" ]]; then
+              gh release upload "$TAG" dist/remote-studio-* --clobber
+              gh release edit "$TAG" --draft=false
+            else
+              echo "GitHub Release $TAG is already published."
+            fi
+          else
+            gh release create --verify-tag --generate-notes -- "$TAG" dist/remote-studio-*
+          fi

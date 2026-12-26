@@ -42,7 +42,7 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 
 ### Publish a release
 
-Push a tag starting with `v` (for example, `git tag v0.1.0 && git push origin v0.1.0`). GitHub Actions builds all four binaries and publishes the archives to GitHub Releases once all builds succeed.
+Set the release version in `Cargo.toml` and update `Cargo.lock`. On the default branch, open **Actions → release → Run workflow**. The workflow creates the matching `v<version>` tag, builds the four binaries, publishes the crate to crates.io using the `CRATES_IO_TOKEN` Actions secret, and uploads the archives to GitHub Releases. An existing tag can also trigger the workflow when pushed; it must match the Cargo package version.
 
 ## Play a MIDI file
 
@@ -96,14 +96,14 @@ Replace both paths with the actual paths on the Mac running `serve`. Quote any p
 
 ### Connect another client
 
-For a Rust sequencer such as Klavier, add the `remote-studio-technology` library with the receiver's audio feature disabled. Once version 0.2.0 is on crates.io:
+For a Rust sequencer such as Klavier, add the `remote-studio-technology` library from crates.io with the receiver's audio feature disabled:
 
 ```toml
 [dependencies]
 remote-studio-technology = { version = "0.2", default-features = false }
 ```
 
-To use a local checkout before publication, replace `version = "0.2"` with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
+To use a local checkout, replace `version = "0.2"` with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
 
 ```rust
 use remote_studio_technology::client::{Client, TimedEvent};
@@ -177,7 +177,7 @@ cargo install --locked --git https://github.com/ruimo/remote-studio-technology
 
 #### リリースする
 
-`v` で始まるタグを push します（例: `git tag v0.1.0 && git push origin v0.1.0`）。GitHub Actions が 4 種類のバイナリをビルドし、すべて成功するとアーカイブを GitHub Releases に公開します。
+`Cargo.toml` のバージョンと `Cargo.lock` を更新したら、既定ブランチで **Actions → release → Run workflow** を実行します。ワークフローは対応する `v<バージョン>` タグの作成、4 種類のバイナリのビルド、Actions シークレット `CRATES_IO_TOKEN` を使った crates.io へのクレート公開、GitHub Releases へのアーカイブ公開を行います。タグを手動で push して起動する場合は、タグを Cargo パッケージのバージョンと一致させてください。
 
 ### MIDI ファイルを再生する
 
@@ -231,14 +231,14 @@ remote-studio serve \
 
 #### 他のクライアントから接続する
 
-Klavier などの Rust 製シーケンサーからは、受信側の音声機能を無効にして `remote-studio-technology` を依存関係に追加します。バージョン 0.2.0 が crates.io に公開された後は、次のように書けます。
+Klavier などの Rust 製シーケンサーからは、受信側の音声機能を無効にして、crates.io の `remote-studio-technology` を依存関係に追加します。
 
 ```toml
 [dependencies]
 remote-studio-technology = { version = "0.2", default-features = false }
 ```
 
-公開前にローカルで使う場合は、`version = "0.2"` を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
+ローカルのチェックアウトを使う場合は、`version = "0.2"` を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
 
 ```rust
 use remote_studio_technology::client::{Client, TimedEvent};
