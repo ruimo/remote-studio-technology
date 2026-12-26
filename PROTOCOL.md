@@ -20,17 +20,22 @@ stateDiagram-v2
     state "Playing" as Playing
     state "Connection closed" as Closed
 
-    [*] --> Preface: Client opens a TCP connection and sends the preface
-    Preface --> Hello: Receiver echoes the preface, then client sends hello
-    Hello --> Play: Receiver replies with hello, then client sends play
-    Play --> Playing: Receiver validates and queues the request, then replies with playing
-    Playing --> Closed: Receiver sends finished after natural completion or a successful stop with the same run ID
-    Playing --> Closed: On ping timeout or disconnect, receiver ends playback and performs MIDI cleanup
-    Preface --> Closed: Preface mismatch or read failure
-    Hello --> Closed: Receiver replies with error, for example for an unsupported version
-    Play --> Closed: Receiver replies with error, for example when it rejects the play request
+    [*] --> Preface: Send preface
+    Preface --> Hello: Send hello
+    Hello --> Play: Send play
+    Play --> Playing: Reply with playing
+    Playing --> Closed: Reply with finished
+    Playing --> Closed: Timeout or disconnect
+    Preface --> Closed: Mismatch or read failure
+    Hello --> Closed: Reply with error
+    Play --> Closed: Reply with error
     Closed --> [*]
 ```
+
+- **Connection**: The client opens a TCP connection and sends the preface. Once the receiver echoes the preface, the client sends `hello`. After receiving the receiver's `hello`, the client sends `play`.
+- **Playback start**: The receiver validates and queues the request, then replies with `playing`.
+- **Playback end**: The receiver sends `finished` after natural completion or a successful `stop` with the same run ID. On a `ping` timeout or disconnect, the receiver ends playback and performs MIDI cleanup.
+- **Closure before playback**: A preface mismatch or read failure closes the connection. If the receiver encounters an unsupported version or rejects the play request, for example, it replies with `error` and closes the connection.
 
 #### Run ID (`run_id`)
 
