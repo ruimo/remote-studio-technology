@@ -112,7 +112,15 @@ remote-studio serve \
 Replace both paths with the actual paths on the Mac running `serve`. Quote any path that contains spaces. Use a `.vstpreset` made for that instrument, for example one saved from a DAW that supports exporting VST3 presets. If you omit the preset path, the instrument starts with its initial settings.
 
 - Use `serve --editor` to open the instrument's native window. Closing it stops the receiver.
-- The Mac's default stereo device is used unless you pass `--choose-output` to pick one interactively, or `--output-device 'Exact Device Name'` to select one by name.
+- Use `--choose-output` to pick a stereo device interactively. The choice is saved to `~/.config/remote-studio/settings.toml` and used on subsequent starts. If no device is saved or the saved stereo output is unavailable, the Mac's default output is used. `--output-device 'Exact Device Name'` overrides the saved choice for one run.
+
+#### Record the receiver's output
+
+When `serve` is running in a terminal, press **R** at `Record: 'R'`. If you opened the plug-in editor, switch back to the receiver terminal first. Type a file name on the receiver and press Enter, or press Enter without typing to use `recorded.aif` in the current directory. Press **S** at `Stop recording: 'S'` to save the file. You can then press **R** to start another recording.
+
+Recording captures the stereo audio sent to the output device, at that device's sample rate, as 24-bit PCM AIFF. It continues across playback requests until you stop it. Existing files are never overwritten.
+
+Receiver logs, including output from the VST3 plug-in, are appended to `remote-studio.log` in the current directory. Use `serve --log-file <path>` to change the location. Recording controls stay in the terminal even if you redirect standard output.
 
 ### Connect another client
 
@@ -262,7 +270,15 @@ remote-studio serve \
 上の 2 つのパスは、`serve` を実行する Mac 上の実際のパスに置き換えてください。空白を含むパスは、例のように引用符で囲みます。プリセットは指定した音源用のものを使ってください。たとえば、VST3 プリセットの書き出しに対応した DAW で、同じ音源の音色を `.vstpreset` として保存できます。プリセットのパスを省略すると、音源は初期状態で起動します。
 
 - 音源のウィンドウを開くには `serve --editor` を使います。ウィンドウを閉じると受信機も終了します。
-- 既定では Mac のステレオ出力を使います。起動時に一覧から選ぶには `--choose-output`、名前で指定するには `--output-device '出力デバイスの正確な名前'` を使います。
+- `--choose-output` で一覧から選んだステレオ出力は `~/.config/remote-studio/settings.toml` に保存され、次回以降も使われます。設定がない場合や保存したステレオ出力が利用できない場合は、Mac の既定の出力を使います。`--output-device '出力デバイスの正確な名前'` は、その起動時だけ保存済みの設定に優先します。
+
+##### 受信側の出力を録音する
+
+`serve` を実行しているターミナルに `Record: 'R'` と表示されたら **R** を押します。プラグインのウィンドウを開いている場合は、先に受信側のターミナルに切り替えてください。受信側での保存先を入力して Enter を押すと録音を開始します。何も入力せずに Enter を押すと、カレントディレクトリの `recorded.aif` が保存先になります。`Stop recording: 'S'` と表示されている間に **S** を押すと、録音を停止してファイルを保存します。その後は **R** で次の録音を始められます。
+
+デバイスへ送るステレオ音声を、出力デバイスと同じサンプルレートの 24 ビット PCM AIFF として記録します。演奏の再生が終わっても、停止するまで録音は続きます。保存先に既存のファイルがある場合は、録音の保存時に上書きします。
+
+VST3 プラグインの出力を含む受信側のログは、カレントディレクトリの `remote-studio.log` に追記されます。保存先は `serve --log-file <パス>` で変更できます。標準出力をリダイレクトしても、録音はターミナルで操作できます。
 
 #### 他のクライアントから接続する
 

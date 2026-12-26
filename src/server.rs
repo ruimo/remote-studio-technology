@@ -1,5 +1,6 @@
 use std::error::Error;
-use std::io::{self, BufReader};
+use std::fs::File;
+use std::io::{self, BufReader, IsTerminal};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,10 +12,10 @@ use remote_studio_technology::protocol::{
     TRANSFER_TIMEOUT,
 };
 
-use super::audio::Audio;
+use super::audio::{Audio, OpenedAudio};
 use super::connection::Session;
 use super::discovery::Discovery;
-use super::ServeOptions;
+use super::{terminal, ServeOptions};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -23,10 +24,20 @@ pub(super) fn serve(
     plugin: &Path,
     preset: Option<&Path>,
     options: ServeOptions<'_>,
+    output: &mut File,
 ) -> Result<(), Box<dyn Error>> {
     let name = options.name;
     let receiver_name = name.unwrap_or("remote-studio-receiver");
-    let (mut audio, editor) = Audio::open(plugin, preset, options)?;
+    let interactive = io::stdin().is_terminal() && output.is_terminal();
+    if !interactive {
+        eprintln!("remote-studio: recording controls require an interactive terminal");
+    }
+    let OpenedAudio {
+        mut audio,
+        editor,
+        recorder,
+        clip_episodes,
+    } = Audio::open(plugin, preset, options, interactive, output)?;
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     let endpoint = listener.local_addr()?;
@@ -42,21 +53,28 @@ pub(super) fn serve(
     };
 
     let stopping = AtomicBool::new(false);
-    if let Some(mut editor) = editor {
-        std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
-            let worker =
-                scope.spawn(|| serve_loop(&listener, &mut audio, &stopping, receiver_name));
+    std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
+        let stopping = &stopping;
+        let terminal = scope.spawn(move || {
+            if let Err(error) = terminal::run(recorder, &clip_episodes, stopping, output) {
+                eprintln!("remote-studio: terminal: {error}");
+            }
+        });
+        let result = if let Some(mut editor) = editor {
+            let worker = scope.spawn(|| serve_loop(&listener, &mut audio, stopping, receiver_name));
             let editor_result = editor.run(|| worker.is_finished());
             stopping.store(true, Ordering::Relaxed);
             let server_result = worker.join().map_err(|_| "Receiver thread stopped")?;
-            editor_result?;
-            server_result?;
-            Ok(())
-        })
-    } else {
-        serve_loop(&listener, &mut audio, &stopping, receiver_name)?;
-        Ok(())
-    }
+            editor_result
+                .map_err(Into::into)
+                .and_then(|()| server_result.map_err(Into::into))
+        } else {
+            serve_loop(&listener, &mut audio, stopping, receiver_name).map_err(Into::into)
+        };
+        stopping.store(true, Ordering::Relaxed);
+        terminal.join().map_err(|_| "Terminal thread stopped")?;
+        result
+    })
 }
 
 fn serve_loop(

@@ -8,9 +8,15 @@ mod discovery;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod editor;
 mod midi_file;
+#[cfg(all(target_os = "macos", feature = "audio"))]
+mod recording;
 mod schedule;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod server;
+#[cfg(all(target_os = "macos", feature = "audio"))]
+mod settings;
+#[cfg(all(target_os = "macos", feature = "audio"))]
+mod terminal;
 
 use std::error::Error;
 use std::io::{self, BufWriter, Read, Write};
@@ -26,8 +32,10 @@ use schedule::Schedule;
 
 const USAGE: &str = "Usage: remote-studio timing-check <sample-rate-hz> <block-frames>\n\
     Read timestamp_us status data1 data2 (decimal) from stdin, one MIDI event per line.\n\
-    remote-studio serve [--name <name>] [--editor] [--choose-output | --output-device <name>] [bind-ip:port] <instrument.vst3> [preset.vstpreset]\n\
+    remote-studio serve [--name <name>] [--editor] [--choose-output | --output-device <name>] [--log-file <path>] [bind-ip:port] <instrument.vst3> [preset.vstpreset]\n\
     Serve a local VST3 instrument (macOS). Defaults to 0.0.0.0:47131 with LAN advertisement.\n\
+    Receiver and plug-in logs are appended to remote-studio.log by default.\n\
+    In the receiver terminal, press R to start AIFF recording and S to stop.\n\
     remote-studio discover\n\
     List receivers advertised on the local network via mDNS/DNS-SD.\n\
     remote-studio play [host:port] <file.mid>\n\
@@ -41,6 +49,7 @@ struct ServeOptions<'a> {
     show_editor: bool,
     output_device: Option<&'a str>,
     choose_output: bool,
+    log_file: Option<&'a str>,
 }
 
 fn main() -> ExitCode {
@@ -118,12 +127,19 @@ fn serve_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                 options.name = Some(name);
             }
             "--editor" => options.show_editor = true,
-            "--choose-output" => options.choose_output = true,
+            "--choose-output" | "--chose-output" => options.choose_output = true,
             "--output-device" if options.output_device.is_none() => {
                 options.output_device = Some(
                     args.next()
                         .filter(|name| !name.is_empty() && !name.starts_with("--"))
                         .ok_or("--output-device requires an output device name")?,
+                );
+            }
+            "--log-file" if options.log_file.is_none() => {
+                options.log_file = Some(
+                    args.next()
+                        .filter(|path| !path.is_empty() && !path.starts_with("--"))
+                        .ok_or("--log-file requires a path")?,
                 );
             }
             _ => return Err(USAGE.into()),
@@ -153,8 +169,43 @@ fn serve(
     preset: Option<&str>,
     options: ServeOptions<'_>,
 ) -> Result<(), Box<dyn Error>> {
+    use std::fs::{File, OpenOptions};
+    use std::io::IsTerminal;
+    use std::os::fd::AsFd;
     use std::path::Path;
-    server::serve(address, Path::new(plugin), preset.map(Path::new), options)
+
+    // Keep the interactive output separate from process stdout and stderr:
+    // native VST3 plug-ins can write directly to either descriptor.
+    let mut output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    if io::stdin().is_terminal() && !output.is_terminal() {
+        if let Ok(tty) = OpenOptions::new().write(true).open("/dev/tty") {
+            output = tty;
+        }
+    }
+    let log_path = Path::new(options.log_file.unwrap_or("remote-studio.log"));
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .map_err(|error| format!("Cannot open log file {}: {error}", log_path.display()))?;
+    rustix::stdio::dup2_stdout(&log)?;
+    rustix::stdio::dup2_stderr(&log)?;
+
+    let result = server::serve(
+        address,
+        Path::new(plugin),
+        preset.map(Path::new),
+        options,
+        &mut output,
+    );
+    if result.is_err() && output.is_terminal() {
+        let _ = writeln!(
+            output,
+            "remote-studio: receiver stopped; see {}",
+            log_path.display()
+        );
+    }
+    result
 }
 
 #[cfg(not(all(target_os = "macos", feature = "audio")))]

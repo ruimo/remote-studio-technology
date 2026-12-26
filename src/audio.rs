@@ -3,7 +3,7 @@ use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,11 +15,14 @@ use vst3_host::audio::{AudioBuffers, BusDirection, MediaType};
 use vst3_host::midi::{MidiChannel, MidiController, MidiEvent};
 use vst3_host::{Plugin, Vst3Host};
 
-use super::{editor::Editor, schedule::Schedule, ServeOptions};
+use super::{
+    editor::Editor, recording::Recorder, schedule::Schedule, settings::Settings, ServeOptions,
+};
 
 const BLOCK_FRAMES: usize = 128;
 const MAX_EVENTS_PER_BLOCK: usize = 1024;
 const PEDALS: [u8; 3] = [64, 66, 67];
+const CLIP_GAP: Duration = Duration::from_millis(300);
 
 pub(super) struct Audio {
     _stream: cpal::Stream,
@@ -32,6 +35,34 @@ pub(super) struct Audio {
     failure: Option<String>,
     playing: Arc<Mutex<bool>>,
     diagnostics: bool,
+}
+
+pub(super) struct OpenedAudio {
+    pub(super) audio: Audio,
+    pub(super) editor: Option<Editor>,
+    pub(super) recorder: Option<Recorder>,
+    pub(super) clip_episodes: Arc<AtomicU64>,
+}
+
+#[derive(Default)]
+struct ClipMonitor {
+    last_clip: Option<Instant>,
+    episodes: Arc<AtomicU64>,
+}
+
+impl ClipMonitor {
+    fn observe(&mut self, output: &[f32]) {
+        if output.iter().any(|sample| sample.abs() >= 1.0) {
+            self.note_clip_at(Instant::now());
+        }
+    }
+
+    fn note_clip_at(&mut self, now: Instant) {
+        if self.last_clip.is_none_or(|last| now - last >= CLIP_GAP) {
+            self.episodes.fetch_add(1, Ordering::Relaxed);
+        }
+        self.last_clip = Some(now);
+    }
 }
 
 enum AudioError {
@@ -66,9 +97,13 @@ impl Audio {
         path: &Path,
         preset: Option<&Path>,
         options: ServeOptions<'_>,
-    ) -> Result<(Self, Option<Editor>), Box<dyn Error>> {
+        interactive: bool,
+        output: &mut impl Write,
+    ) -> Result<OpenedAudio, Box<dyn Error>> {
         let device = if options.choose_output {
-            choose_output_device()?
+            let device = choose_output_device(output)?;
+            Settings::load()?.save_output_device(&device.id()?)?;
+            device
         } else {
             select_output_device(options.output_device)?
         };
@@ -134,37 +169,47 @@ impl Audio {
         let mut buffers = AudioBuffers::new(0, 2, BLOCK_FRAMES, rate);
         let mut run = None;
         let mut held = HeldMidi::default();
+        let (mut capture, recorder) = interactive.then(|| Recorder::new(sample_rate)).unzip();
+        let mut output_clip = ClipMonitor::default();
+        let clip_episodes = output_clip.episodes.clone();
+        let mut render = move |output: &mut [f32]| {
+            output.fill(0.0);
+            if process_failed.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(mut plugin) = plugin.try_lock() else {
+                return;
+            };
+            for block in output.chunks_mut(BLOCK_FRAMES * 2) {
+                if run.is_none() {
+                    run = incoming.pop().ok();
+                }
+                match process_block(&mut plugin, &mut buffers, run.as_mut(), &mut held, block) {
+                    Ok(true) => {
+                        // One run in flight: the server cannot enqueue another until it
+                        // takes this run back, so the return queue always has space.
+                        let result = outgoing.push(run.take().unwrap());
+                        debug_assert!(result.is_ok());
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        let _ = process_errors.try_send(AudioError::Plugin(error));
+                        process_failed.store(true, Ordering::Release);
+                        output.fill(0.0);
+                        return;
+                    }
+                }
+            }
+            process_ready.store(true, Ordering::Relaxed);
+        };
         let stream = device.build_output_stream(
             config,
             move |output: &mut [f32], _| {
-                output.fill(0.0);
-                if process_failed.load(Ordering::Relaxed) {
-                    return;
+                render(output);
+                output_clip.observe(output);
+                if let Some(capture) = &mut capture {
+                    capture.push(output);
                 }
-                let Ok(mut plugin) = plugin.try_lock() else {
-                    return;
-                };
-                for block in output.chunks_mut(BLOCK_FRAMES * 2) {
-                    if run.is_none() {
-                        run = incoming.pop().ok();
-                    }
-                    match process_block(&mut plugin, &mut buffers, run.as_mut(), &mut held, block) {
-                        Ok(true) => {
-                            // One run in flight: the server cannot enqueue another until it
-                            // takes this run back, so the return queue always has space.
-                            let result = outgoing.push(run.take().unwrap());
-                            debug_assert!(result.is_ok());
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            let _ = process_errors.try_send(AudioError::Plugin(error));
-                            process_failed.store(true, Ordering::Release);
-                            output.fill(0.0);
-                            return;
-                        }
-                    }
-                }
-                process_ready.store(true, Ordering::Relaxed);
             },
             move |error| {
                 // CPAL reports underruns and real-time/route notifications without
@@ -188,8 +233,8 @@ impl Audio {
             .or_else(|| std::env::var_os("KLAVIER_PLAYBACK_DIAGNOSTICS"))
             .as_deref()
             == Some(std::ffi::OsStr::new("1"));
-        Ok((
-            Self {
+        Ok(OpenedAudio {
+            audio: Self {
                 _stream: stream,
                 sample_rate,
                 mapped_ccs,
@@ -202,7 +247,9 @@ impl Audio {
                 diagnostics,
             },
             editor,
-        ))
+            recorder,
+            clip_episodes,
+        })
     }
 
     pub(super) fn start(
@@ -351,6 +398,19 @@ fn wait_for_first_block(
 fn select_output_device(name: Option<&str>) -> Result<cpal::Device, Box<dyn Error>> {
     let host = cpal::default_host();
     let Some(name) = name else {
+        if let Some(id) = Settings::load()?.output_device_id()? {
+            if let Some(device) = host.device_by_id(&id) {
+                if device
+                    .default_output_config()
+                    .is_ok_and(|config| config.channels() == 2)
+                {
+                    return Ok(device);
+                }
+            }
+            eprintln!(
+                "remote-studio: saved stereo output '{id}' is unavailable; using the system default"
+            );
+        }
         return host
             .default_output_device()
             .ok_or_else(|| "No default audio output device".into());
@@ -369,7 +429,7 @@ fn select_output_device(name: Option<&str>) -> Result<cpal::Device, Box<dyn Erro
     Ok(device)
 }
 
-fn choose_output_device() -> Result<cpal::Device, Box<dyn Error>> {
+fn choose_output_device(output: &mut impl Write) -> Result<cpal::Device, Box<dyn Error>> {
     let mut devices: Vec<_> = cpal::default_host()
         .output_devices()?
         .filter_map(|device| {
@@ -386,7 +446,6 @@ fn choose_output_device() -> Result<cpal::Device, Box<dyn Error>> {
     }
 
     let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
     writeln!(output, "Stereo output devices:")?;
     for (index, (_, description, rate)) in devices.iter().enumerate() {
         writeln!(
@@ -516,5 +575,27 @@ impl HeldMidi {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_each_clip_episode_once_even_without_console_polling() {
+        let mut clip = ClipMonitor::default();
+        clip.observe(&[0.999, -0.999]);
+        assert_eq!(clip.episodes.load(Ordering::Relaxed), 0);
+
+        clip.observe(&[0.0, -1.0]);
+        let first_clip = clip.last_clip.unwrap();
+        clip.note_clip_at(first_clip + Duration::from_millis(200));
+        clip.note_clip_at(first_clip + Duration::from_millis(400));
+        clip.observe(&[0.0, 0.0]);
+        assert_eq!(clip.episodes.load(Ordering::Relaxed), 1);
+
+        clip.note_clip_at(first_clip + Duration::from_millis(700));
+        assert_eq!(clip.episodes.load(Ordering::Relaxed), 2);
     }
 }
