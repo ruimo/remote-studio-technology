@@ -109,7 +109,7 @@ For a Rust sequencer such as Klavier, add the `remote-studio-technology` library
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.2.0", default-features = false }
+remote-studio-technology = { version = "0.2.1", default-features = false }
 ```
 
 To use a local checkout, replace the `version` field with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
@@ -248,7 +248,7 @@ Klavier などの Rust 製シーケンサーからは、受信側の音声機能
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.2.0", default-features = false }
+remote-studio-technology = { version = "0.2.1", default-features = false }
 ```
 
 ローカルのチェックアウトを使う場合は、`version` の指定を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
