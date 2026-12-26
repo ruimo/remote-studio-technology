@@ -118,17 +118,17 @@ Replace both paths with the actual paths on the Mac running `serve`. Quote any p
 
 When `serve` is running in a terminal, press **R** at `Record: 'R'`. If you opened the plug-in editor, switch back to the receiver terminal first. Type a file name on the receiver and press Enter, or press Enter without typing to use `recorded.aif` in the current directory. Press **S** at `Stop recording: 'S'` to save the file. You can then press **R** to start another recording.
 
-Recording captures the stereo audio sent to the output device, at that device's sample rate, as 24-bit PCM AIFF. It continues across playback requests until you stop it. Existing files are never overwritten.
+Recording captures the stereo audio sent to the output device, at that device's sample rate, as 24-bit PCM AIFF. It continues across playback requests until you stop it. If a file already exists at the chosen path, saving the recording replaces it.
 
 Receiver logs, including output from the VST3 plug-in, are appended to `remote-studio.log` in the current directory. Use `serve --log-file <path>` to change the location. Recording controls stay in the terminal even if you redirect standard output.
 
 ### Connect another client
 
-For a Rust sequencer such as Klavier, add the `remote-studio-technology` library from crates.io with the receiver's audio feature disabled:
+For a Rust sequencer, add `remote-studio-technology` as a dependency from crates.io. Use `default-features = false` because instrument hosting runs on the receiver.
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.2.1", default-features = false }
+remote-studio-technology = { version = "0.3.0", default-features = false }
 ```
 
 To use a local checkout, replace the `version` field with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
@@ -136,7 +136,7 @@ To use a local checkout, replace the `version` field with `path = "../remote-stu
 ```rust
 use remote_studio_technology::client::{Client, TimedEvent};
 
-let client = Client::connect("studio-mac.local:47131", "Klavier")?;
+let client = Client::connect("studio-mac.local:47131", "My Sequencer")?;
 client.play(&[
     TimedEvent { timestamp_us: 0, midi: [0x90, 60, 96] },
     TimedEvent { timestamp_us: 500_000, midi: [0x80, 60, 0] },
@@ -148,6 +148,8 @@ client.play(&[
 For low-level access, `remote_studio_technology::protocol::binary` exposes framing and message types. For other languages, see [the wire protocol](PROTOCOL.md) and its Protobuf schema.
 
 ## Diagnostics
+
+`serve` reports `*** CLIP detected ***` when the audio output reaches or exceeds full scale, even when recording is off.
 
 Check the sample placement of two simultaneous MIDI events:
 
@@ -282,11 +284,11 @@ VST3 プラグインの出力を含む受信側のログは、カレントディ
 
 #### 他のクライアントから接続する
 
-Klavier などの Rust 製シーケンサーからは、受信側の音声機能を無効にして、crates.io の `remote-studio-technology` を依存関係に追加します。
+Rust 製シーケンサーからは、crates.io の `remote-studio-technology` を依存関係に追加します。音源のホスト機能は受信側で使うため、クライアント側では `default-features = false` を指定します。
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.2.1", default-features = false }
+remote-studio-technology = { version = "0.3.0", default-features = false }
 ```
 
 ローカルのチェックアウトを使う場合は、`version` の指定を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
@@ -294,7 +296,7 @@ remote-studio-technology = { version = "0.2.1", default-features = false }
 ```rust
 use remote_studio_technology::client::{Client, TimedEvent};
 
-let client = Client::connect("studio-mac.local:47131", "Klavier")?;
+let client = Client::connect("studio-mac.local:47131", "My Sequencer")?;
 client.play(&[
     TimedEvent { timestamp_us: 0, midi: [0x90, 60, 96] },
     TimedEvent { timestamp_us: 500_000, midi: [0x80, 60, 0] },
@@ -306,6 +308,8 @@ client.play(&[
 フレーム処理やメッセージ型を直接使う場合は `remote_studio_technology::protocol::binary` を、他の言語から接続する場合は [通信プロトコル仕様](PROTOCOL.md)と Protobuf スキーマを参照してください。
 
 ### タイミング診断
+
+`serve` は、録音中かどうかにかかわらず、オーディオ出力がフルスケールに達するか超えたときに `*** CLIP detected ***` と表示します。
 
 同時刻の 2 つの MIDI イベントが、どのサンプル位置に配置されるかを確認できます。
 
