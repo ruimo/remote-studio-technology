@@ -203,17 +203,22 @@ stateDiagram-v2
     state "再生中" as Playing
     state "接続終了" as Closed
 
-    [*] --> Preface: TCP 接続後、クライアントがプリアンブルを送信
-    Preface --> Hello: 受信機が同じプリアンブルを返し、クライアントが hello を送信
-    Hello --> Play: 受信機が hello を返し、クライアントが play を送信
-    Play --> Playing: 受信機が要求を検証して再生キューに入れ、playing を返信
-    Playing --> Closed: 自然終了または同じ再生 ID の stop による停止成功後、finished を返信
-    Playing --> Closed: ping のタイムアウトや切断で再生を終了し、MIDI の終了処理を実行
-    Preface --> Closed: プリアンブルの不一致・受信失敗
-    Hello --> Closed: 未対応バージョンなどで受信機が error を返信
-    Play --> Closed: 再生要求の拒否などで受信機が error を返信
+    [*] --> Preface: プリアンブル送信
+    Preface --> Hello: hello 送信
+    Hello --> Play: play 送信
+    Play --> Playing: playing 返信
+    Playing --> Closed: finished 返信
+    Playing --> Closed: タイムアウト・切断
+    Preface --> Closed: 不一致・受信失敗
+    Hello --> Closed: error 返信
+    Play --> Closed: error 返信
     Closed --> [*]
 ```
+
+- **接続**：TCP 接続後、クライアントがプリアンブルを送ります。受信機が同じプリアンブルを返すとクライアントは `hello` を送り、受信機の `hello` を受け取ると `play` を送ります。
+- **再生開始**：受信機は要求を検証し、再生キューに入れて `playing` を返します。
+- **再生終了**：自然終了した場合、または同じ再生 ID の `stop` による停止が成功した場合、受信機は `finished` を返します。`ping` のタイムアウトや切断の場合は、再生を終了して MIDI の終了処理を行います。
+- **再生前の接続終了**：プリアンブルが一致しないか受信に失敗すると、接続を閉じます。未対応バージョンや再生要求の拒否などの場合は、受信機が `error` を返して接続を閉じます。
 
 ##### 再生 ID（`run_id`）
 
