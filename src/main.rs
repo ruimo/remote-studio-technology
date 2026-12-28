@@ -9,6 +9,8 @@ mod discovery;
 mod editor;
 mod midi_file;
 #[cfg(all(target_os = "macos", feature = "audio"))]
+mod preset;
+#[cfg(all(target_os = "macos", feature = "audio"))]
 mod recording;
 mod schedule;
 #[cfg(all(target_os = "macos", feature = "audio"))]
@@ -34,6 +36,9 @@ const USAGE: &str = "Usage: remote-studio timing-check <sample-rate-hz> <block-f
     Read timestamp_us status data1 data2 (decimal) from stdin, one MIDI event per line.\n\
     remote-studio serve [--name <name>] [--editor] [--choose-output | --output-device <name>] [--log-file <path>] [bind-ip:port] <instrument.vst3> [preset.vstpreset]\n\
     Serve a local VST3 instrument (macOS). Defaults to 0.0.0.0:47131 with LAN advertisement.\n\
+    With --editor, close the window or press Ctrl+C in the receiver terminal to save to the specified preset path.\n\
+    Overwrites require confirmation.\n\
+    Specify a new .vstpreset path with --editor to save a new preset.\n\
     Receiver and plug-in logs are appended to remote-studio.log by default.\n\
     In the receiver terminal, press R to start AIFF recording and S to stop.\n\
     remote-studio discover\n\
@@ -172,6 +177,7 @@ fn serve(
     use std::fs::{File, OpenOptions};
     use std::io::IsTerminal;
     use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     // Keep the interactive output separate from process stdout and stderr:
@@ -183,25 +189,38 @@ fn serve(
         }
     }
     let log_path = Path::new(options.log_file.unwrap_or("remote-studio.log"));
+    let preset_path = preset.map(Path::new);
+    if let Some(path) = preset_path {
+        let same_file = path == log_path
+            || match (path.metadata(), log_path.metadata()) {
+                (Ok(preset), Ok(log)) => (preset.dev(), preset.ino()) == (log.dev(), log.ino()),
+                _ => matches!((preset::new_path(path), preset::new_path(log_path)),
+                    (Ok(preset), Ok(log)) if preset == log),
+            };
+        if same_file {
+            return Err("The preset and the receiver log must use different files".into());
+        }
+    }
     let log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(log_path)
         .map_err(|error| format!("Cannot open log file {}: {error}", log_path.display()))?;
+    let mut diagnostics = File::from(io::stderr().as_fd().try_clone_to_owned()?);
     rustix::stdio::dup2_stdout(&log)?;
     rustix::stdio::dup2_stderr(&log)?;
 
     let result = server::serve(
         address,
         Path::new(plugin),
-        preset.map(Path::new),
+        preset_path,
         options,
         &mut output,
     );
-    if result.is_err() && output.is_terminal() {
+    if let Err(error) = &result {
         let _ = writeln!(
-            output,
-            "remote-studio: receiver stopped; see {}",
+            diagnostics,
+            "remote-studio: {error}\nSee {} for receiver and plug-in logs.",
             log_path.display()
         );
     }

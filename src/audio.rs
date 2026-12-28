@@ -96,7 +96,7 @@ impl Audio {
     pub(super) fn open(
         path: &Path,
         preset: Option<&Path>,
-        options: ServeOptions<'_>,
+        options: &ServeOptions<'_>,
         interactive: bool,
         output: &mut impl Write,
     ) -> Result<OpenedAudio, Box<dyn Error>> {
@@ -136,7 +136,22 @@ impl Audio {
             .load_plugin(path)
             .map_err(|error| format!("Cannot load {}: {error}", path.display()))?;
         if let Some(path) = preset {
-            plugin.load_vstpreset(path)?;
+            plugin.load_vstpreset(path).map_err(|error| {
+                let message = format!(
+                    "Cannot load preset {} as a .vstpreset: {error}",
+                    path.display()
+                );
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ivdesign"))
+                {
+                    format!(
+                        "{message}\nStart with --editor and select the Ivory Design preset on Ivory's Home page. Omit the preset argument or specify a new .vstpreset path to save to."
+                    )
+                } else {
+                    message
+                }
+            })?;
         }
         configure_instrument_buses(&mut plugin)?;
         let mapped_ccs = plugin
@@ -229,6 +244,12 @@ impl Audio {
         stream.play()?;
         wait_for_first_block(&ready, &failed, &errors)?;
         println!("Loaded {name}; stereo output '{output_name}' at {sample_rate} Hz");
+        writeln!(
+            output,
+            "Audio output: {} ({sample_rate} Hz)",
+            output_name.trim().escape_debug()
+        )?;
+        output.flush()?;
         let diagnostics = std::env::var_os("REMOTE_STUDIO_PLAYBACK_DIAGNOSTICS")
             .or_else(|| std::env::var_os("KLAVIER_PLAYBACK_DIAGNOSTICS"))
             .as_deref()

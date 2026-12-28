@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, BufReader, IsTerminal};
+use std::io::{self, BufReader, IsTerminal, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,14 +15,14 @@ use remote_studio_technology::protocol::{
 use super::audio::{Audio, OpenedAudio};
 use super::connection::Session;
 use super::discovery::Discovery;
-use super::{terminal, ServeOptions};
+use super::{preset, terminal, ServeOptions};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub(super) fn serve(
     address: SocketAddr,
     plugin: &Path,
-    preset: Option<&Path>,
+    preset_path: Option<&Path>,
     options: ServeOptions<'_>,
     output: &mut File,
 ) -> Result<(), Box<dyn Error>> {
@@ -32,17 +32,33 @@ pub(super) fn serve(
     if !interactive {
         eprintln!("remote-studio: recording controls require an interactive terminal");
     }
+    let (load_preset, save_preset) = match (preset_path, options.show_editor) {
+        (Some(path), true) => {
+            let (load, save) = preset::open_for_editing(path)
+                .map_err(|error| format!("Cannot open preset {}: {error}", path.display()))?;
+            if load.is_none() {
+                writeln!(
+                    output,
+                    "Close the editor or press Ctrl+C in the receiver terminal to create preset {}",
+                    save.display()
+                )?;
+                output.flush()?;
+            }
+            (load, Some(save))
+        }
+        _ => (preset_path, None),
+    };
     let OpenedAudio {
         mut audio,
-        editor,
+        mut editor,
         recorder,
         clip_episodes,
-    } = Audio::open(plugin, preset, options, interactive, output)?;
+    } = Audio::open(plugin, load_preset, &options, interactive, output)?;
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     let endpoint = listener.local_addr()?;
     println!("Listening on {endpoint}");
-    let _advertisement = if endpoint.ip().is_loopback() {
+    let advertisement = if endpoint.ip().is_loopback() {
         None
     } else {
         Discovery::advertise(endpoint, name)
@@ -55,12 +71,13 @@ pub(super) fn serve(
     let stopping = AtomicBool::new(false);
     std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
         let stopping = &stopping;
+        let terminal_output = &mut *output;
         let terminal = scope.spawn(move || {
-            if let Err(error) = terminal::run(recorder, &clip_episodes, stopping, output) {
+            if let Err(error) = terminal::run(recorder, &clip_episodes, stopping, terminal_output) {
                 eprintln!("remote-studio: terminal: {error}");
             }
         });
-        let result = if let Some(mut editor) = editor {
+        let result = if let Some(editor) = &mut editor {
             let worker = scope.spawn(|| serve_loop(&listener, &mut audio, stopping, receiver_name));
             let editor_result = editor.run(|| worker.is_finished());
             stopping.store(true, Ordering::Relaxed);
@@ -74,7 +91,23 @@ pub(super) fn serve(
         stopping.store(true, Ordering::Relaxed);
         terminal.join().map_err(|_| "Terminal thread stopped")?;
         result
-    })
+    })?;
+
+    if let (Some(path), Some(editor)) = (save_preset, editor) {
+        audio.check()?;
+        drop(advertisement);
+        drop(listener);
+        drop(audio);
+        let stdin = io::stdin();
+        preset::save(
+            &path,
+            |path| editor.save_vstpreset(path),
+            interactive.then(|| stdin.lock()),
+            output,
+        )
+        .map_err(|error| format!("Cannot save preset {}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn serve_loop(

@@ -1,4 +1,6 @@
 use std::error::Error;
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use objc2::{rc::autoreleasepool, rc::Retained, MainThreadMarker};
@@ -76,5 +78,15 @@ impl Editor {
         }
         self.window.close();
         Ok(())
+    }
+
+    pub(super) fn save_vstpreset(&self, path: &Path) -> io::Result<()> {
+        self.link.service();
+        let mut plugin = self
+            .plugin
+            .lock()
+            .map_err(|_| io::Error::other("VST3 plugin lock poisoned"))?;
+        plugin.service_host_requests().map_err(io::Error::other)?;
+        plugin.save_vstpreset(path).map_err(io::Error::other)
     }
 }

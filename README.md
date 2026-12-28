@@ -111,6 +111,18 @@ remote-studio serve \
 
 Replace both paths with the actual paths on the Mac running `serve`. Quote any path that contains spaces. Use a `.vstpreset` made for that instrument, for example one saved from a DAW that supports exporting VST3 presets. If you omit the preset path, the instrument starts with its initial settings.
 
+With `serve --editor`, the preset argument is also the save path when you close the instrument window or press **Ctrl+C** in the receiver terminal. The file is created if it does not yet exist. If it already contains the same settings, it is left alone. If the settings differ, type `y` at the terminal prompt to replace it. Without confirmation, the existing file is kept. A confirmed replacement first saves the old file with `.bak` appended to its name (or `.bak.1`, `.bak.2`, etc. if a backup already exists). Without `--editor`, the preset is only read.
+
+To export an Ivory `.ivdesign` preset, start with a new `.vstpreset` path, select the desired Design preset on Ivory's Home page, and close the editor:
+
+```sh
+remote-studio serve --editor \
+  '/Library/Audio/Plug-Ins/VST3/Ivory.vst3' \
+  "$HOME/Documents/ruimo.vstpreset"
+```
+
+The same command loads the exported `.vstpreset` on later starts.
+
 - Use `serve --editor` to open the instrument's native window. Closing it stops the receiver.
 - Use `--choose-output` to pick a stereo device interactively. The choice is saved to `~/.config/remote-studio/settings.toml` and used on subsequent starts. If no device is saved or the saved stereo output is unavailable, the Mac's default output is used. `--output-device 'Exact Device Name'` overrides the saved choice for one run.
 
@@ -128,7 +140,7 @@ For a Rust sequencer, add `remote-studio-technology` as a dependency from crates
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.3.0", default-features = false }
+remote-studio-technology = { version = "0.4.0", default-features = false }
 ```
 
 To use a local checkout, replace the `version` field with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
@@ -271,6 +283,18 @@ remote-studio serve \
 
 上の 2 つのパスは、`serve` を実行する Mac 上の実際のパスに置き換えてください。空白を含むパスは、例のように引用符で囲みます。プリセットは指定した音源用のものを使ってください。たとえば、VST3 プリセットの書き出しに対応した DAW で、同じ音源の音色を `.vstpreset` として保存できます。プリセットのパスを省略すると、音源は初期状態で起動します。
 
+`serve --editor` では、末尾に指定したプリセットのパスが保存先も兼ねます。音源のウィンドウを閉じるか、受信側ターミナルで **Ctrl+C** を押すと、ファイルがなければ新規作成します。同じ設定が保存されていれば何も書き換えず、設定が異なれば、ターミナルで `y` と入力したときだけ上書きします。上書き前のファイルは末尾に `.bak` を付けて残します。同名のバックアップがあれば `.bak.1`、`.bak.2` と連番を付けます。`--editor` を付けない場合は読み込みだけ行います。
+
+Ivory 独自の `.ivdesign` を書き出すには、新しい `.vstpreset` のパスを指定して起動し、Ivory の Home 画面にあるプリセットメニューから音色を選んでウィンドウを閉じます。
+
+```sh
+remote-studio serve --editor \
+  '/Library/Audio/Plug-Ins/VST3/Ivory.vst3' \
+  "$HOME/Documents/ruimo.vstpreset"
+```
+
+次回以降も同じコマンドで、書き出した `.vstpreset` を読み込んで起動できます。
+
 - 音源のウィンドウを開くには `serve --editor` を使います。ウィンドウを閉じると受信機も終了します。
 - `--choose-output` で一覧から選んだステレオ出力は `~/.config/remote-studio/settings.toml` に保存され、次回以降も使われます。設定がない場合や保存したステレオ出力が利用できない場合は、Mac の既定の出力を使います。`--output-device '出力デバイスの正確な名前'` は、その起動時だけ保存済みの設定に優先します。
 
@@ -288,7 +312,7 @@ Rust 製シーケンサーからは、crates.io の `remote-studio-technology` �
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.3.0", default-features = false }
+remote-studio-technology = { version = "0.4.0", default-features = false }
 ```
 
 ローカルのチェックアウトを使う場合は、`version` の指定を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
