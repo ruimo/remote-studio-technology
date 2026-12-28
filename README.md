@@ -109,7 +109,7 @@ remote-studio serve \
   "$HOME/Documents/Warm Piano.vstpreset"
 ```
 
-Replace both paths with the actual paths on the Mac running `serve`. Quote any path that contains spaces. Use a `.vstpreset` made for that instrument, for example one saved from a DAW that supports exporting VST3 presets. If you omit the preset path, the instrument starts with its initial settings.
+Replace both paths with the actual paths on the Mac running `serve`. Quote any path that contains spaces. Use a `.vstpreset` made for that instrument. You do not need a DAW to make one: RST itself can save it, as described below. A `.vstpreset` exported from a DAW also works. If you omit the preset path, the instrument starts with its initial settings.
 
 With `serve --editor`, the preset argument is also the save path when you close the instrument window or press **Ctrl+C** in the receiver terminal. The file is created if it does not yet exist. If it already contains the same settings, it is left alone. If the settings differ, type `y` at the terminal prompt to replace it. Without confirmation, the existing file is kept. A confirmed replacement first saves the old file with `.bak` appended to its name (or `.bak.1`, `.bak.2`, etc. if a backup already exists). Without `--editor`, the preset is only read.
 
@@ -281,7 +281,7 @@ remote-studio serve \
   "$HOME/Documents/Warm Piano.vstpreset"
 ```
 
-上の 2 つのパスは、`serve` を実行する Mac 上の実際のパスに置き換えてください。空白を含むパスは、例のように引用符で囲みます。プリセットは指定した音源用のものを使ってください。たとえば、VST3 プリセットの書き出しに対応した DAW で、同じ音源の音色を `.vstpreset` として保存できます。プリセットのパスを省略すると、音源は初期状態で起動します。
+上の 2 つのパスは、`serve` を実行する Mac 上の実際のパスに置き換えてください。空白を含むパスは、例のように引用符で囲みます。プリセットは指定した音源用のものを使ってください。作るのに DAW は不要で、後述のように RST 自身で保存できます。DAW で書き出した `.vstpreset` も使えます。プリセットのパスを省略すると、音源は初期状態で起動します。
 
 `serve --editor` では、末尾に指定したプリセットのパスが保存先も兼ねます。音源のウィンドウを閉じるか、受信側ターミナルで **Ctrl+C** を押すと、ファイルがなければ新規作成します。同じ設定が保存されていれば何も書き換えず、設定が異なれば、ターミナルで `y` と入力したときだけ上書きします。上書き前のファイルは末尾に `.bak` を付けて残します。同名のバックアップがあれば `.bak.1`、`.bak.2` と連番を付けます。`--editor` を付けない場合は読み込みだけ行います。
 
