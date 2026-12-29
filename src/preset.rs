@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use remote_studio_technology::vstpreset::PresetState;
 use tempfile::NamedTempFile;
 
 pub(super) fn open_for_editing(path: &Path) -> io::Result<(Option<&Path>, PathBuf)> {
@@ -137,64 +138,9 @@ fn backup(parent: &Path, path: &Path, previous: &[u8]) -> io::Result<PathBuf> {
 
 fn same_state(previous: &[u8], current: &[u8]) -> bool {
     match (PresetState::read(previous), PresetState::read(current)) {
-        (Some(previous), Some(current)) => {
-            previous.class_id.eq_ignore_ascii_case(current.class_id)
-                && previous.component == current.component
-                && previous.controller == current.controller
-        }
+        (Some(previous), Some(current)) => previous.matches(&current),
         _ => false,
     }
-}
-
-struct PresetState<'a> {
-    class_id: &'a [u8],
-    component: &'a [u8],
-    controller: Option<&'a [u8]>,
-}
-
-impl<'a> PresetState<'a> {
-    /// Extract just the stored VST3 state; other hosts may add metadata or move the chunks.
-    fn read(bytes: &'a [u8]) -> Option<Self> {
-        const HEADER_SIZE: usize = 48;
-        const ENTRY_SIZE: usize = 20;
-        let header = bytes.get(..HEADER_SIZE)?;
-        if &header[..8] != b"VST3\x01\0\0\0" {
-            return None;
-        }
-        let class_id = &header[8..40];
-        let list_offset = offset(&header[40..])?;
-        let body = bytes.get(HEADER_SIZE..list_offset)?;
-        let list = bytes.get(list_offset..)?;
-        if list.get(..4)? != b"List" {
-            return None;
-        }
-        let count = u32::from_le_bytes(list.get(4..8)?.try_into().ok()?) as usize;
-        let entries = list.get(8..)?.get(..count.checked_mul(ENTRY_SIZE)?)?;
-        let mut component = None;
-        let mut controller = None;
-        for entry in entries.chunks_exact(ENTRY_SIZE) {
-            let state = match &entry[..4] {
-                b"Comp" => &mut component,
-                b"Cont" => &mut controller,
-                _ => continue,
-            };
-            let start = offset(&entry[4..12])?.checked_sub(HEADER_SIZE)?;
-            let size = offset(&entry[12..])?;
-            let chunk = body.get(start..start.checked_add(size)?)?;
-            if state.replace(chunk).is_some() {
-                return None;
-            }
-        }
-        Some(Self {
-            class_id,
-            component: component?,
-            controller,
-        })
-    }
-}
-
-fn offset(bytes: &[u8]) -> Option<usize> {
-    usize::try_from(i64::from_le_bytes(bytes.try_into().ok()?)).ok()
 }
 
 #[cfg(test)]

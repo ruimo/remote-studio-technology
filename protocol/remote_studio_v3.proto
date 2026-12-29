@@ -14,6 +14,14 @@ message Frame {
     RunId finished = 7;
     // Version rejection codes and their string format are defined in PROTOCOL.md.
     string error = 8;
+    GetParameters get_parameters = 9;
+    Parameters parameters = 10;
+    SetParameters set_parameters = 11;
+    ParametersSet parameters_set = 12;
+    GetPreset get_preset = 13;
+    PresetSnapshot preset_snapshot = 14;
+    SetPreset set_preset = 15;
+    PresetSet preset_set = 16;
   }
 }
 
@@ -21,11 +29,15 @@ message Hello {
   uint32 protocol_version = 1;
   // The sender's name: the client name in a request, the receiver name in a reply.
   string name = 2;
+  // Set by receivers that support instrument parameters and full preset transfer.
+  bool vst3_presets = 3;
 }
 
 message Play {
   uint64 run_id = 1;
   repeated Event events = 2;
+  // When present, reject playback if a different instrument is currently loaded.
+  string expected_class_id = 3;
 }
 
 message Event {
@@ -38,3 +50,54 @@ message Event {
 message RunId {
   uint64 run_id = 1;
 }
+
+message GetParameters {}
+
+message Parameters {
+  // VST3 instrument class ID. Save this with the parameter values.
+  string class_id = 1;
+  string instrument_name = 2;
+  repeated ParameterInfo parameters = 3;
+}
+
+message ParameterInfo {
+  uint32 id = 1;
+  string name = 2;
+  double normalized_value = 3;
+  string unit = 4;
+  // 0 is continuous; n > 0 means n + 1 discrete positions.
+  int32 step_count = 5;
+  bool read_only = 6;
+  bool can_automate = 7;
+}
+
+message SetParameters {
+  string class_id = 1;
+  repeated ParameterValue values = 2;
+}
+
+message ParameterValue {
+  uint32 id = 1;
+  // Normalized VST3 value in [0, 1], not Hz, dB, or other display units.
+  double normalized_value = 2;
+}
+
+message ParametersSet {}
+
+message GetPreset {}
+
+message PresetSnapshot {
+  bytes data = 1;
+  string instrument_name = 2;
+  // Writable automatable values, used to synchronize controllers after restoring state.
+  repeated ParameterValue values = 3;
+}
+
+message SetPreset {
+  bytes data = 1;
+  // Basename with a .vstpreset extension, for the name displayed by the plug-in.
+  string file_name = 2;
+  repeated ParameterValue values = 3;
+}
+
+message PresetSet {}

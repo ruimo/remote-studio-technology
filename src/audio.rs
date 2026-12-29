@@ -26,10 +26,12 @@ const CLIP_GAP: Duration = Duration::from_millis(300);
 
 pub(super) struct Audio {
     _stream: cpal::Stream,
+    class_id: String,
     sample_rate: NonZeroU32,
     mapped_ccs: BTreeSet<(u8, u8)>,
     pending: Producer<Run>,
     completed: Consumer<Run>,
+    processed_blocks: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
     errors: Receiver<AudioError>,
     failure: Option<String>,
@@ -40,6 +42,7 @@ pub(super) struct Audio {
 pub(super) struct OpenedAudio {
     pub(super) audio: Audio,
     pub(super) editor: Option<Editor>,
+    pub(super) plugin: Arc<Mutex<Plugin>>,
     pub(super) recorder: Option<Recorder>,
     pub(super) clip_episodes: Arc<AtomicU64>,
 }
@@ -165,6 +168,7 @@ impl Audio {
             })
             .collect();
         let name = plugin.info().name.clone();
+        let class_id = plugin.info().uid.clone();
         plugin.start_processing()?;
 
         let playing = Arc::new(Mutex::new(false));
@@ -177,10 +181,11 @@ impl Audio {
         let failed = Arc::new(AtomicBool::new(false));
         let (device_errors, errors) = mpsc::sync_channel(1);
         let process_errors = device_errors.clone();
-        let ready = Arc::new(AtomicBool::new(false));
+        let processed_blocks = Arc::new(AtomicU64::new(0));
         let process_failed = failed.clone();
         let stream_failed = failed.clone();
-        let process_ready = ready.clone();
+        let process_count = processed_blocks.clone();
+        let render_plugin = plugin.clone();
         let mut buffers = AudioBuffers::new(0, 2, BLOCK_FRAMES, rate);
         let mut run = None;
         let mut held = HeldMidi::default();
@@ -192,7 +197,7 @@ impl Audio {
             if process_failed.load(Ordering::Relaxed) {
                 return;
             }
-            let Ok(mut plugin) = plugin.try_lock() else {
+            let Ok(mut plugin) = render_plugin.try_lock() else {
                 return;
             };
             for block in output.chunks_mut(BLOCK_FRAMES * 2) {
@@ -215,7 +220,7 @@ impl Audio {
                     }
                 }
             }
-            process_ready.store(true, Ordering::Relaxed);
+            process_count.fetch_add(1, Ordering::Release);
         };
         let stream = device.build_output_stream(
             config,
@@ -242,7 +247,7 @@ impl Audio {
             Some(TRANSFER_TIMEOUT),
         )?;
         stream.play()?;
-        wait_for_first_block(&ready, &failed, &errors)?;
+        wait_for_first_block(&processed_blocks, &failed, &errors)?;
         println!("Loaded {name}; stereo output '{output_name}' at {sample_rate} Hz");
         writeln!(
             output,
@@ -257,10 +262,12 @@ impl Audio {
         Ok(OpenedAudio {
             audio: Self {
                 _stream: stream,
+                class_id,
                 sample_rate,
                 mapped_ccs,
                 pending,
                 completed,
+                processed_blocks,
                 failed,
                 errors,
                 failure: None,
@@ -268,9 +275,14 @@ impl Audio {
                 diagnostics,
             },
             editor,
+            plugin,
             recorder,
             clip_episodes,
         })
+    }
+
+    pub(super) fn class_id(&self) -> &str {
+        &self.class_id
     }
 
     pub(super) fn start(
@@ -359,6 +371,25 @@ impl Audio {
         Ok(())
     }
 
+    pub(super) fn wait_for_next_block(&mut self, stopping: &AtomicBool) -> io::Result<()> {
+        let current = self.processed_blocks.load(Ordering::Acquire);
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
+        while self.processed_blocks.load(Ordering::Acquire) == current {
+            self.check()?;
+            if stopping.load(Ordering::Relaxed) {
+                return Err(io::Error::other("Receiver is closing"));
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Audio did not process the instrument update",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.check()
+    }
+
     pub(super) fn fail(&self) {
         self.failed.store(true, Ordering::Relaxed);
     }
@@ -393,12 +424,12 @@ fn configure_instrument_buses(plugin: &mut Plugin) -> Result<(), Box<dyn Error>>
 }
 
 fn wait_for_first_block(
-    ready: &AtomicBool,
+    processed_blocks: &AtomicU64,
     failed: &AtomicBool,
     errors: &Receiver<AudioError>,
 ) -> Result<(), Box<dyn Error>> {
     let deadline = Instant::now() + TRANSFER_TIMEOUT;
-    while !ready.load(Ordering::Relaxed) {
+    while processed_blocks.load(Ordering::Acquire) == 0 {
         if failed.load(Ordering::Acquire) {
             return Err(errors
                 .try_recv()

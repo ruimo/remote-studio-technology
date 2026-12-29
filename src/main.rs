@@ -7,6 +7,8 @@ mod connection;
 mod discovery;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod editor;
+#[cfg(all(target_os = "macos", feature = "audio"))]
+mod instrument;
 mod midi_file;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod preset;

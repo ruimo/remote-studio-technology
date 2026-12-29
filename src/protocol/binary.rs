@@ -16,6 +16,8 @@ pub const VERSION: u32 = 3;
 pub const MIDI_1_CHANNEL_MESSAGE: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_CONTROL_BYTES: usize = 4 * 1024;
+pub const MAX_PRESET_FRAME_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_PARAMETER_VALUES: usize = 2048;
 
 pub fn read_preface(reader: &mut impl BufRead, deadline: Instant) -> io::Result<()> {
     let mut remaining = PREFACE;
@@ -48,6 +50,15 @@ pub fn hello(name: &str) -> Message {
     Message::Hello(Hello {
         protocol_version: VERSION,
         name: name.to_owned(),
+        vst3_presets: false,
+    })
+}
+
+pub fn receiver_hello(name: &str) -> Message {
+    Message::Hello(Hello {
+        protocol_version: VERSION,
+        name: name.to_owned(),
+        vst3_presets: true,
     })
 }
 
@@ -89,11 +100,7 @@ pub fn hello_name(message: Message) -> io::Result<String> {
 }
 
 pub fn write_frame(writer: &mut impl Write, message: Message) -> io::Result<()> {
-    let limit = if matches!(message, Message::Play(_)) {
-        MAX_FRAME_BYTES
-    } else {
-        MAX_CONTROL_BYTES
-    };
+    let limit = message_limit(&message);
     let frame = Frame {
         message: Some(message),
     };
@@ -105,6 +112,14 @@ pub fn write_frame(writer: &mut impl Write, message: Message) -> io::Result<()> 
     bytes.extend((len as u32).to_be_bytes());
     frame.encode(&mut bytes).map_err(invalid_data_from)?;
     writer.write_all(&bytes)
+}
+
+fn message_limit(message: &Message) -> usize {
+    match message {
+        Message::PresetSnapshot(_) | Message::SetPreset(_) => MAX_PRESET_FRAME_BYTES,
+        Message::Play(_) | Message::Parameters(_) | Message::SetParameters(_) => MAX_FRAME_BYTES,
+        _ => MAX_CONTROL_BYTES,
+    }
 }
 
 /// Preserves partial frames across read timeouts and leaves later frames unread.
@@ -133,7 +148,7 @@ impl FrameReader {
             } else {
                 let len =
                     u32::from_be_bytes(self.bytes[..PREFIX_BYTES].try_into().unwrap()) as usize;
-                if len == 0 || len > max_bytes.min(MAX_FRAME_BYTES) {
+                if len == 0 || len > max_bytes.min(MAX_PRESET_FRAME_BYTES) {
                     return Err(invalid_data("Invalid binary frame length"));
                 }
                 PREFIX_BYTES + len
@@ -141,9 +156,13 @@ impl FrameReader {
             if self.bytes.len() == target {
                 let frame = Frame::decode(&self.bytes[PREFIX_BYTES..]).map_err(invalid_data_from);
                 self.bytes.clear();
-                return frame?
+                let message = frame?
                     .message
-                    .ok_or_else(|| invalid_data("Missing or unsupported binary message"));
+                    .ok_or_else(|| invalid_data("Missing or unsupported binary message"))?;
+                if target - PREFIX_BYTES > message_limit(&message) {
+                    return Err(invalid_data("Binary frame is too long"));
+                }
+                return Ok(message);
             }
             let bytes = reader.fill_buf()?;
             if bytes.is_empty() {
@@ -176,6 +195,7 @@ impl Play {
         Ok(Self {
             run_id,
             events: payloads,
+            expected_class_id: String::new(),
         })
     }
 
@@ -224,6 +244,7 @@ mod tests {
             Message::Hello(Hello {
                 protocol_version,
                 name: "klavier".to_owned(),
+                vst3_presets: false,
             })
         };
         for (version, expected) in [
@@ -302,6 +323,7 @@ mod tests {
         let excessive = Play {
             run_id: 1,
             events: vec![event.clone(); MAX_EVENTS + 1],
+            expected_class_id: String::new(),
         };
         assert!(excessive
             .into_midi()
@@ -316,6 +338,7 @@ mod tests {
         let unsorted = Play {
             run_id: 2,
             events: vec![event, earlier],
+            expected_class_id: String::new(),
         };
         assert!(unsorted
             .into_midi()
@@ -333,6 +356,7 @@ mod tests {
                 type_id: 2,
                 payload: vec![0, 0x80, 0xff, 0, 1, 2, 3, 4],
             }],
+            expected_class_id: String::new(),
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, Message::Play(play.clone())).unwrap();

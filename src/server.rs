@@ -4,6 +4,7 @@ use std::io::{self, BufReader, IsTerminal, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use remote_studio_technology::protocol::{
@@ -15,6 +16,7 @@ use remote_studio_technology::protocol::{
 use super::audio::{Audio, OpenedAudio};
 use super::connection::Session;
 use super::discovery::Discovery;
+use super::instrument::InstrumentRequest;
 use super::{preset, terminal, ServeOptions};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -51,6 +53,7 @@ pub(super) fn serve(
     let OpenedAudio {
         mut audio,
         mut editor,
+        plugin,
         recorder,
         clip_episodes,
     } = Audio::open(plugin, load_preset, &options, interactive, output)?;
@@ -77,20 +80,35 @@ pub(super) fn serve(
                 eprintln!("remote-studio: terminal: {error}");
             }
         });
-        let result = if let Some(editor) = &mut editor {
-            let worker = scope.spawn(|| serve_loop(&listener, &mut audio, stopping, receiver_name));
-            let editor_result = editor.run(|| worker.is_finished());
-            stopping.store(true, Ordering::Relaxed);
-            let server_result = worker.join().map_err(|_| "Receiver thread stopped")?;
-            editor_result
-                .map_err(Into::into)
-                .and_then(|()| server_result.map_err(Into::into))
+        let (requests, controls) = mpsc::channel::<InstrumentRequest>();
+        let listener_ref = &listener;
+        let audio_ref = &mut audio;
+        let worker = scope
+            .spawn(move || serve_loop(listener_ref, audio_ref, stopping, receiver_name, &requests));
+        let editor_result = if let Some(editor) = &mut editor {
+            editor.run(
+                || worker.is_finished(),
+                || {
+                    if let Ok(request) = controls.try_recv() {
+                        request.service(&plugin);
+                    }
+                },
+            )
         } else {
-            serve_loop(&listener, &mut audio, stopping, receiver_name).map_err(Into::into)
+            while !worker.is_finished() {
+                if let Ok(request) = controls.recv_timeout(POLL_INTERVAL) {
+                    request.service(&plugin);
+                }
+            }
+            Ok(())
         };
         stopping.store(true, Ordering::Relaxed);
+        drop(controls);
+        let server_result = worker.join().map_err(|_| "Receiver thread stopped");
         terminal.join().map_err(|_| "Terminal thread stopped")?;
-        result
+        editor_result?;
+        server_result??;
+        Ok(())
     })?;
 
     if let (Some(path), Some(editor)) = (save_preset, editor) {
@@ -115,12 +133,15 @@ fn serve_loop(
     audio: &mut Audio,
     stopping: &AtomicBool,
     receiver_name: &str,
+    requests: &Sender<InstrumentRequest>,
 ) -> io::Result<()> {
     while !stopping.load(Ordering::Relaxed) {
         audio.check()?;
         match listener.accept() {
             Ok((mut stream, peer)) => {
-                if let Err(error) = serve_client(&mut stream, audio, stopping, receiver_name) {
+                if let Err(error) =
+                    serve_client(&mut stream, audio, stopping, receiver_name, requests)
+                {
                     eprintln!("remote-studio: {peer}: {error}");
                 }
             }
@@ -139,6 +160,7 @@ fn serve_client(
     audio: &mut Audio,
     stopping: &AtomicBool,
     receiver_name: &str,
+    requests: &Sender<InstrumentRequest>,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
@@ -146,7 +168,7 @@ fn serve_client(
     stream.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
     let mut input = BufReader::new(stream.try_clone()?);
     let mut session = Session::accept(&mut input, stream, receiver_name)?;
-    let result = serve_session(stream, &mut input, &mut session, audio, stopping);
+    let result = serve_session(stream, &mut input, &mut session, audio, stopping, requests);
     if let Err(error) = &result {
         let _ = binary::write_frame(stream, Message::Error(error.to_string()));
     }
@@ -159,11 +181,41 @@ fn serve_session(
     session: &mut Session,
     audio: &mut Audio,
     stopping: &AtomicBool,
+    requests: &Sender<InstrumentRequest>,
 ) -> io::Result<()> {
-    let (id, events) = session.read_run(input)?;
+    let request = session.read_request(input)?;
     if stopping.load(Ordering::Relaxed) {
         return Err(io::Error::other("Receiver is closing"));
     }
+    let (id, events) = match request {
+        Message::Play(play) => {
+            if !play.expected_class_id.is_empty()
+                && !audio
+                    .class_id()
+                    .eq_ignore_ascii_case(&play.expected_class_id)
+            {
+                return Err(wire::invalid_data(format!(
+                    "VST3_CLASS_MISMATCH expected={} connected={}",
+                    play.expected_class_id,
+                    audio.class_id(),
+                )));
+            }
+            play.into_midi()?
+        }
+        Message::GetParameters(_) | Message::GetPreset(_) => {
+            return binary::write_frame(stream, request_instrument(requests, request)?);
+        }
+        Message::SetParameters(_) | Message::SetPreset(_) => {
+            let reply = request_instrument(requests, request)?;
+            audio.wait_for_next_block(stopping)?;
+            return binary::write_frame(stream, reply);
+        }
+        _ => {
+            return Err(wire::invalid_data(
+                "Expected play, parameter, or preset request",
+            ))
+        }
+    };
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
 
     let cancel = audio.start(id, events)?;
@@ -187,6 +239,28 @@ fn serve_session(
     }
     result?;
     binary::write_frame(stream, Message::Finished(id))
+}
+
+fn request_instrument(
+    requests: &Sender<InstrumentRequest>,
+    message: Message,
+) -> io::Result<Message> {
+    let (reply, result) = mpsc::channel();
+    requests
+        .send(InstrumentRequest {
+            message,
+            reply,
+            deadline: Instant::now() + TRANSFER_TIMEOUT,
+        })
+        .map_err(|_| io::Error::other("Receiver is closing"))?;
+    result
+        .recv_timeout(TRANSFER_TIMEOUT)
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                io::Error::new(io::ErrorKind::TimedOut, "Instrument request timed out")
+            }
+            mpsc::RecvTimeoutError::Disconnected => io::Error::other("Receiver is closing"),
+        })?
 }
 
 fn wait_for_client(

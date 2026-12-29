@@ -47,10 +47,15 @@ impl Editor {
         })
     }
 
-    pub(super) fn run(&mut self, server_finished: impl Fn() -> bool) -> vst3_host::Result<()> {
+    pub(super) fn run(
+        &mut self,
+        server_finished: impl Fn() -> bool,
+        mut service_instrument: impl FnMut(),
+    ) -> vst3_host::Result<()> {
         while !server_finished() && !self.window.closed_by_user() {
             autoreleasepool(|_| -> vst3_host::Result<()> {
                 self.link.service();
+                service_instrument();
                 // Lifecycle requests can reconfigure the processor. Service them between
                 // runs; the editor itself uses the separate control link during playback.
                 if let Ok(playing) = self.playing.try_lock() {

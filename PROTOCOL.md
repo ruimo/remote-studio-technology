@@ -2,7 +2,7 @@
 
 [日本語](#日本語)
 
-The receiver accepts one client at a time and one playback run per TCP connection. Connect to a receiver on a trusted network. The receiver chooses the instrument and audio device locally.
+The receiver accepts one client at a time and one request per TCP connection: playback, a VST3 parameter operation, or a VST3 preset operation. Connect to a receiver on a trusted network. The receiver chooses the instrument and audio device locally.
 
 ## Version 3: Protocol Buffers
 
@@ -10,7 +10,7 @@ The receiver accepts one client at a time and one playback run per TCP connectio
 
 ### From connection to playback completion
 
-A single TCP connection carries the preface exchange, the `hello` exchange, and one playback run, in that order. Until the receiver accepts playback, the client sends first at each step and waits for the receiver's reply.
+A playback connection carries the preface exchange, the `hello` exchange, and one playback run, in that order. Until the receiver accepts playback, the client sends first at each step and waits for the receiver's reply. A parameter connection uses the same handshake and closes after its single reply.
 
 ```mermaid
 stateDiagram-v2
@@ -54,7 +54,7 @@ After receiving `playing`, the client can send the following messages with the s
 
 1. The client sends the five-byte preface `00 52 53 54 0a` (hex) and waits for the receiver to send the same preface.
 2. The client sends a `Frame` containing `hello` with `protocol_version = 3` and its client name. The receiver replies with its own `hello` and receiver name, or with `error` and closes the connection. Both use the `name` field, a nonempty string that may contain spaces. Names identify the sender and do not need to match. The protocol version must match.
-3. The client sends a `Frame` containing `play` and waits for `playing` or `error`.
+3. The client sends a `Frame` containing `play`, `get_parameters`, `set_parameters`, `get_preset`, or `set_preset` and waits for the corresponding reply or `error`.
 
 The `protocol_version` field identifies the RST wire protocol version. The `.proto` file's `syntax = "proto3"` selects the Protocol Buffers schema syntax and is independent of the version sent in `hello`.
 
@@ -69,7 +69,7 @@ For a nonzero unsupported protocol version in `hello`, the receiver sends `Frame
 
 The first token is the error code. The `client` and `receiver` values are decimal protocol versions. A missing or zero `protocol_version` is an invalid greeting.
 
-After the preface, each frame is a four-byte unsigned big-endian length followed by exactly that many bytes of serialized `remote_studio.v3.Frame`. The length excludes the prefix and must be nonzero. A `play` frame can contain up to 2 MiB of serialized data; other frames are limited to 4 KiB. No line delimiters are used. A frame must contain a recognized `message` variant. Each peer has five seconds to send its greeting; the client has five seconds to upload the play request after the greeting.
+After the preface, each frame is a four-byte unsigned big-endian length followed by exactly that many bytes of serialized `remote_studio.v3.Frame`. The length excludes the prefix and must be nonzero. `preset_snapshot` and `set_preset` frames are limited to 32 MiB; `play`, `parameters`, and `set_parameters` to 2 MiB; other frames to 4 KiB. No line delimiters are used. A frame must contain a recognized `message` variant. Each peer has five seconds to send its greeting; the client has five seconds to upload the request after the greeting.
 
 #### Wire examples
 
@@ -112,7 +112,7 @@ In both frames, `00`–`03` is the 45-byte body length. At `04`–`05`, `42` is 
 00000010: 2d 73 74 75 64 69 6f 2d 63 6c 69 65 6e 74        -studio-client
 ```
 
-**`hello`, receiver to client (`name = "remote-studio-receiver"`)**
+**`hello`, receiver to client without the optional preset capability (`name = "remote-studio-receiver"`)**
 
 ```text
 00000000: 00 00 00 1c 0a 1a 08 03 12 16 72 65 6d 6f 74 65  ..........remote
@@ -178,6 +178,20 @@ Type `0` is invalid. Additional types can define payloads of different sizes and
 
 The receiver sends `playing` with the run ID after validating and enqueueing the full request.
 
+### VST3 parameters
+
+- Send `get_parameters` to receive `parameters`: the instrument's class ID and name, and its exposed parameter IDs, names, current normalized values, units, step counts, and read-only and automation flags. A step count of zero means continuous; `n > 0` means `n + 1` discrete positions.
+- Send `set_parameters` with the same `class_id` and 1–2,048 `{id, normalized_value}` pairs. Each value must be a finite number in `[0, 1]`, independent of its display unit. The receiver rejects a class ID mismatch, unknown or read-only IDs, duplicate IDs and invalid values before applying any changes. Omitted IDs keep their current values. The receiver sends `parameters_set` after an audio block has processed the update. Plug-ins can quantize values; query again to read their current values.
+
+Open a new connection for each request. A sequencer can save the class ID and desired values in the song file, restore them before playback, and wait for `parameters_set` before sending `play` on a new connection. The parameter commands do not transfer a `.vstpreset` or change the instrument; the receiver's loaded preset supplies the starting sound. The new messages are optional in protocol version 3; receivers that predate them return an error, and MIDI playback requests are unchanged.
+
+### VST3 preset transfer
+
+- `get_preset` returns `preset_snapshot` with the current instrument's complete `.vstpreset` data, display name, and current writable automation values.
+- `set_preset` accepts `.vstpreset` data with a basename (for example `Piano-1.vstpreset`) and optional parameter values. The receiver rejects an invalid preset, a name containing a path, or a class ID different from the loaded plug-in. Optional values are applied after the state restore to synchronize the controller and processor. `preset_set` is sent after audio processing resumes. External resources such as samples are resolved by the plug-in on the receiver.
+
+Supporting receivers advertise `hello.vst3_presets = true`. A client can set `play.expected_class_id` to the class ID it prepared; a supporting receiver replies with `VST3_CLASS_MISMATCH` instead of playing if the instrument has changed. Open a new connection for each operation. Paths on the sequencer do not need to exist on the receiver.
+
 ### Heartbeat
 
 During playback the client sends `ping` with the same run ID, and the receiver replies `pong`. If the receiver goes five seconds without a matching `ping`, or the client disconnects, the receiver ends the run and performs the MIDI cleanup described below. The current client sends `ping` about once per second.
@@ -190,7 +204,7 @@ When the receiver gets a `stop` with the same run ID, it discards pending events
 
 [English](#remote-studio-technology-wire-protocol)
 
-受信機は一度に 1 クライアントと接続し、TCP 接続 1 本につき 1 回の再生を受け付けます。信頼できるネットワーク内で接続してください。音源とオーディオデバイスは受信側で選びます。
+受信機は一度に 1 クライアントと接続し、TCP 接続 1 本につき再生・VST3 パラメータ操作・VST3 プリセット操作のいずれか 1 件を受け付けます。信頼できるネットワーク内で接続してください。音源とオーディオデバイスは受信側で選びます。
 
 ### バージョン 3：Protocol Buffers
 
@@ -198,7 +212,7 @@ When the receiver gets a `stop` with the same run ID, it discards pending events
 
 #### 接続から再生終了までの流れ
 
-TCP 接続 1 本で、プリアンブルと `hello` をこの順に交換し、1 回の再生を行います。再生が受理されるまでは、各段階でクライアントが先に送り、受信機の応答を待ちます。
+再生用の TCP 接続では、プリアンブルと `hello` をこの順に交換し、1 回の再生を行います。再生が受理されるまでは、各段階でクライアントが先に送り、受信機の応答を待ちます。パラメータの取得・設定でも同じ手順で接続し、要求 1 件への返信後に接続を閉じます。
 
 ```mermaid
 stateDiagram-v2
@@ -325,7 +339,7 @@ stateDiagram-v2
    | `08`–`09` | `12 14` | `12` は `Hello` のフィールド 2（`name`）のタグ。`14` は名前の UTF-8 バイト数（20 バイト）。 |
    | `0a`–`1d` | `72 65 6d 6f 74 65 2d 73 74 75 64 69 6f 2d 63 6c 69 65 6e 74` | `remote-studio-client` の UTF-8 バイト列。 |
 
-   受信機 → クライアント：`hello`（`name = "remote-studio-receiver"`）
+   受信機 → クライアント：プリセット対応フラグを省略した `hello`（`name = "remote-studio-receiver"`）
 
    ```text
    00000000: 00 00 00 1c 0a 1a 08 03 12 16 72 65 6d 6f 74 65  ..........remote
@@ -340,7 +354,7 @@ stateDiagram-v2
    | `08`–`09` | `12 16` | `12` は `Hello` のフィールド 2（`name`）のタグ。`16` は名前の UTF-8 バイト数（22 バイト）。 |
    | `0a`–`1f` | `72 65 6d 6f 74 65 2d 73 74 75 64 69 6f 2d 72 65 63 65 69 76 65 72` | `remote-studio-receiver` の UTF-8 バイト列。 |
 
-3. クライアントは `play` を含む `Frame` を送り、`playing` または `error` を待ちます。
+3. クライアントは `play`、`get_parameters`、`set_parameters`、`get_preset`、`set_preset` のいずれかを含む `Frame` を送り、対応する返信または `error` を待ちます。以下は `play` の場合です。
 
    クライアント → 受信機：`play`（`run_id = 42`）。MIDI チャンネル 1 のノート番号 60 を開始時に鳴らし、2 秒後に止める例です。
 
@@ -389,7 +403,7 @@ stateDiagram-v2
    | `04`–`05` | `42 19` | `42` は `Frame` のフィールド 8（`error`）のタグ。`19` は UTF-8 文字列の長さ（25 バイト）。 |
    | `06`–`1e` | `55 6e 73 75 70 70 6f 72 74 65 64 20 65 76 65 6e 74 20 74 79 70 65 3a 20 32` | `Unsupported event type: 2` の UTF-8 バイト列。 |
 
-プリアンブル以降は、4 バイトの符号なしビッグエンディアン整数でフレーム本体のバイト数を示し、直後にその長さの `remote_studio.v3.Frame` のシリアライズデータを送ります。長さに先頭の 4 バイトは含めず、0 は無効です。本体の上限は `play` フレームが 2 MiB、それ以外が 4 KiB です。改行による区切りはありません。`Frame` の `message` には受信側が認識できる項目を設定してください。クライアントと受信機はそれぞれ 5 秒以内に `hello` を送り、クライアントは握手後 5 秒以内に再生要求を送り終える必要があります。
+プリアンブル以降は、4 バイトの符号なしビッグエンディアン整数でフレーム本体のバイト数を示し、直後にその長さの `remote_studio.v3.Frame` のシリアライズデータを送ります。長さに先頭の 4 バイトは含めず、0 は無効です。本体の上限は `preset_snapshot` と `set_preset` が 32 MiB、`play`、`parameters`、`set_parameters` が 2 MiB、それ以外が 4 KiB です。改行による区切りはありません。`Frame` の `message` には受信側が認識できる項目を設定してください。クライアントと受信機はそれぞれ 5 秒以内に `hello` を送り、クライアントは握手後 5 秒以内に要求を送り終える必要があります。
 
 #### 再生
 
@@ -402,6 +416,20 @@ stateDiagram-v2
 種別 `0` は無効です。MIDI 2.0 UMP や音源のパラメータ変更など、種別ごとに異なる長さや形式のペイロードを定義できます。現在の受信機が再生できるのは種別 `1` のみです。未対応の種別や不正なペイロードを含む要求は、イベントを一つも再生キューに入れずに拒否します。スキーマを拡張するときは、既存の Protobuf フィールド番号と種別 ID を維持し、新しい意味を持つイベントには新しい種別 ID を割り当ててください。
 
 受信機は要求全体を検証して再生キューに入れた後、再生 ID 付きの `playing` を返します。
+
+#### VST3 パラメータ
+
+- `get_parameters` に対して、受信機は `parameters` を返します。音源のクラス ID・名前と、公開パラメータの ID・名前・現在の正規化値・表示単位・ステップ数・読み取り専用とオートメーション可否のフラグが含まれます。ステップ数が `0` なら連続値、`n > 0` なら `n + 1` 段階です。
+- `set_parameters` には、取得した `class_id` と 1〜2,048 件の `{id, normalized_value}` を指定します。値は表示単位にかかわらず、`0` 以上 `1` 以下の有限値です。クラス ID の不一致、未知または読み取り専用の ID、重複 ID、範囲外の値は、どの値も変更せずに拒否します。省略した ID の値はそのままです。変更を含むオーディオブロックの処理後に `parameters_set` を返します。プラグインが値を丸める場合は、再取得で現在値を確認できます。
+
+要求ごとに新しく接続します。シーケンサーはクラス ID と設定値を曲ファイルに保存し、再生前に設定を送り、`parameters_set` を受け取ってから別接続で `play` を送れます。この操作は `.vstpreset` の転送やプラグインの切り替えを行いません。受信側で読み込んだプリセットが音色の出発点です。パラメータ用メッセージはバージョン 3 の追加機能です。未対応の受信機はエラーを返し、従来の MIDI 再生要求は変わりません。
+
+#### VST3 プリセットの転送
+
+- `get_preset` に対して、受信機は現在の音源の `.vstpreset` 全データ、表示名、書き込み可能なオートメーションパラメータの現在値を `preset_snapshot` で返します。
+- `set_preset` は `.vstpreset` のデータ、ディレクトリを含まないファイル名（例 `Piano-1.vstpreset`）、任意のパラメータ値を受け取ります。不正なプリセットやファイル名、接続中の音源と異なるクラス ID は拒否します。パラメータ値が指定されていれば、プリセット復元後に適用して画面と音源の値を揃えます。オーディオ処理の再開後に `preset_set` が返ります。サンプルなどの外部リソースは受信側のプラグインが読み込みます。
+
+対応受信機は `hello.vst3_presets = true` を返します。`play.expected_class_id` を指定すると、準備した音源と受信機の音源が異なる場合は再生せず `VST3_CLASS_MISMATCH` を返します。どちらも要求ごとに接続します。シーケンサー側のファイルパスを受信側と共有する必要はありません。
 
 #### 接続の維持
 

@@ -149,6 +149,12 @@ client.play(&[
 
 `Client::connect` exchanges greetings. `Client::play` sends the events, keeps the connection alive, and blocks until playback finishes or an error occurs. Connect again for each run.
 
+To store instrument settings with a song, use `Client::get_parameters()` to obtain the loaded VST3 instrument's `class_id` and current parameter values. Save the class ID and the writable parameter IDs and `normalized_value`s the song should restore. After opening the song, send those values through `Client::set_parameters(SetParameters { class_id, values })`. Wait for success before opening a new connection for `play`. Each query or update also uses its own connection.
+
+The receiver applies these values to its current instrument and base preset. Only parameters exposed by the plug-in can be controlled this way; use a `.vstpreset` to preserve its private state as part of the base sound.
+
+For a complete project sound, use `Client::get_preset()` and `Client::set_preset(...)`. The client can keep the `.vstpreset` bytes with the song and send them back with the captured parameter values. The receiver keeps choosing which plug-in to load.
+
 For low-level access, `remote_studio_technology::protocol::binary` exposes framing and message types. For other languages, see [the wire protocol](PROTOCOL.md) and its Protobuf schema.
 
 `serve` reports `*** CLIP detected ***` when the audio output reaches or exceeds full scale, even when recording is off.
@@ -304,6 +310,12 @@ client.play(&[
 ```
 
 `Client::connect` が接続と挨拶の交換を行い、`Client::play` がイベントを送信して接続を維持し、再生が完了するかエラーになるまで待ちます。次の演奏には新しい接続を使います。
+
+音源の設定を曲と一緒に保存するには、`Client::get_parameters()` で起動中の VST3 音源の `class_id` と現在値を取得します。曲ファイルにはクラス ID と、復元したい書き込み可能なパラメータの ID・正規化値 `normalized_value` を保存します。曲を開いたときに `Client::set_parameters(SetParameters { class_id, values })` で送り、成功を待ってから別の接続で `play` を実行します。取得と設定もそれぞれ新しい接続を使います。
+
+設定値は受信側で読み込み済みの音源とプリセットに適用されます。操作できるのはプラグインが VST3 に公開したパラメータです。公開されていない設定を含むベース音色の保存には `.vstpreset` を使います。
+
+音色全体を曲に保存するには `Client::get_preset()` と `Client::set_preset(...)` を使えます。シーケンサー側で `.vstpreset` のデータと取得時の公開パラメータ値を保存し、復元時に送信します。使用するプラグインは受信側で選びます。
 
 フレーム処理やメッセージ型を直接使う場合は `remote_studio_technology::protocol::binary` を、他の言語から接続する場合は [通信プロトコル仕様](PROTOCOL.md)と Protobuf スキーマを参照してください。
 

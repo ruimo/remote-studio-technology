@@ -7,20 +7,23 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::{
     self as wire,
-    binary::{self, FrameReader, Message, Play, RunId},
+    binary::{self, FrameReader, GetParameters, GetPreset, Message, Play, RunId},
     TRANSFER_TIMEOUT,
 };
 
+pub use crate::protocol::binary::{
+    ParameterInfo, ParameterValue, Parameters, PresetSnapshot, SetParameters, SetPreset,
+};
 pub use crate::protocol::TimedEvent;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 
-/// A connection to a receiver, ready to send one playback request.
+/// A connection to a receiver, ready to send one request.
 ///
-/// Open a new `Client` for each run. `play` keeps the connection alive until
-/// the receiver reports completion, and closes it when the call returns.
+/// Open a new `Client` for each playback, parameter, or preset request.
+/// `play` keeps its connection alive until the receiver reports completion.
 ///
 /// ```no_run
 /// use remote_studio_technology::client::{Client, TimedEvent};
@@ -38,6 +41,7 @@ pub struct Client {
     input: BufReader<TcpStream>,
     frames: FrameReader,
     receiver_name: String,
+    supports_vst3_presets: bool,
 }
 
 impl Client {
@@ -60,18 +64,89 @@ impl Client {
         binary::read_preface(&mut input, deadline)?;
         binary::write_frame(&mut stream, binary::hello(name))?;
         let mut frames = FrameReader::default();
-        let receiver_name = binary::hello_name(read_reply(&mut frames, &mut input, deadline)?)?;
+        let reply = read_reply(&mut frames, &mut input, deadline, binary::MAX_CONTROL_BYTES)?;
+        let supports_vst3_presets = matches!(&reply, Message::Hello(hello) if hello.vst3_presets);
+        let receiver_name = binary::hello_name(reply)?;
         Ok(Self {
             stream,
             input,
             frames,
             receiver_name,
+            supports_vst3_presets,
         })
     }
 
     /// The name announced by the receiver during the handshake.
     pub fn receiver_name(&self) -> &str {
         &self.receiver_name
+    }
+
+    /// Whether the receiver announced support for VST3 preset and parameter requests.
+    pub fn supports_vst3_presets(&self) -> bool {
+        self.supports_vst3_presets
+    }
+
+    /// Read the loaded instrument's class ID and exposed VST3 parameter metadata and values.
+    pub fn get_parameters(mut self) -> io::Result<Parameters> {
+        binary::write_frame(&mut self.stream, Message::GetParameters(GetParameters {}))?;
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
+        match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            deadline,
+            binary::MAX_FRAME_BYTES,
+        )? {
+            Message::Parameters(parameters) => Ok(parameters),
+            reply => Err(remote_error(reply)),
+        }
+    }
+
+    /// Apply a song's parameter values to the loaded instrument before starting playback.
+    ///
+    /// Use the class ID returned by [`Self::get_parameters`]. Omitted parameters keep
+    /// their current values. A successful response means the update has reached audio processing.
+    pub fn set_parameters(mut self, update: SetParameters) -> io::Result<()> {
+        binary::write_frame(&mut self.stream, Message::SetParameters(update))?;
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
+        match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            deadline,
+            binary::MAX_CONTROL_BYTES,
+        )? {
+            Message::ParametersSet(_) => Ok(()),
+            reply => Err(remote_error(reply)),
+        }
+    }
+
+    /// Capture the loaded instrument's full state as a `.vstpreset`.
+    pub fn get_preset(mut self) -> io::Result<PresetSnapshot> {
+        binary::write_frame(&mut self.stream, Message::GetPreset(GetPreset {}))?;
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
+        match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            deadline,
+            binary::MAX_PRESET_FRAME_BYTES,
+        )? {
+            Message::PresetSnapshot(preset) => Ok(preset),
+            reply => Err(remote_error(reply)),
+        }
+    }
+
+    /// Restore a `.vstpreset` for the currently loaded instrument.
+    pub fn set_preset(mut self, preset: SetPreset) -> io::Result<()> {
+        binary::write_frame(&mut self.stream, Message::SetPreset(preset))?;
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
+        match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            deadline,
+            binary::MAX_CONTROL_BYTES,
+        )? {
+            Message::PresetSet(_) => Ok(()),
+            reply => Err(remote_error(reply)),
+        }
     }
 
     /// Send timestamped MIDI events and block until the receiver reports completion.
@@ -86,7 +161,12 @@ impl Client {
         binary::write_frame(&mut self.stream, Message::Play(request))?;
 
         let deadline = Instant::now() + TRANSFER_TIMEOUT;
-        match read_reply(&mut self.frames, &mut self.input, deadline)? {
+        match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            deadline,
+            binary::MAX_CONTROL_BYTES,
+        )? {
             Message::Playing(run) if run == id => {}
             reply => return Err(remote_error(reply)),
         }
@@ -133,9 +213,10 @@ fn read_reply(
     frames: &mut FrameReader,
     input: &mut BufReader<TcpStream>,
     deadline: Instant,
+    max_bytes: usize,
 ) -> io::Result<Message> {
     loop {
-        match frames.read(input, deadline, binary::MAX_CONTROL_BYTES) {
+        match frames.read(input, deadline, max_bytes) {
             Err(error) if wire::timed_out(&error) && Instant::now() < deadline => {}
             result => return result,
         }

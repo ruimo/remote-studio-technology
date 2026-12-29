@@ -3,9 +3,8 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use remote_studio_technology::protocol::{
-    self as wire,
     binary::{self, FrameReader, Message},
-    TimedEvent, TRANSFER_TIMEOUT,
+    timed_out, TRANSFER_TIMEOUT,
 };
 
 const BINARY_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -30,19 +29,13 @@ impl Session {
             let _ = binary::write_frame(output, Message::Error(error.to_string()));
             return Err(error);
         }
-        binary::write_frame(output, binary::hello(receiver_name))?;
+        binary::write_frame(output, binary::receiver_hello(receiver_name))?;
         Ok(Self(frames))
     }
 
-    pub(super) fn read_run(
-        &mut self,
-        input: &mut BufReader<TcpStream>,
-    ) -> io::Result<(u64, Vec<TimedEvent>)> {
+    pub(super) fn read_request(&mut self, input: &mut BufReader<TcpStream>) -> io::Result<Message> {
         let deadline = Instant::now() + TRANSFER_TIMEOUT;
-        match read_binary(&mut self.0, input, deadline, binary::MAX_FRAME_BYTES)? {
-            Message::Play(play) => play.into_midi(),
-            _ => Err(wire::invalid_data("Expected play request")),
-        }
+        read_binary(&mut self.0, input, deadline, binary::MAX_PRESET_FRAME_BYTES)
     }
 
     pub(super) fn read_control(
@@ -62,7 +55,7 @@ fn read_binary(
 ) -> io::Result<Message> {
     loop {
         match frames.read(input, deadline, max_bytes) {
-            Err(error) if wire::timed_out(&error) && Instant::now() < deadline => {}
+            Err(error) if timed_out(&error) && Instant::now() < deadline => {}
             result => return result,
         }
     }
@@ -71,7 +64,13 @@ fn read_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remote_studio_technology::{client::Client, protocol::binary::RunId};
+    use remote_studio_technology::{
+        client::{Client, ParameterInfo, ParameterValue, Parameters, SetParameters},
+        protocol::{
+            binary::{ParametersSet, RunId},
+            TimedEvent,
+        },
+    };
     use std::net::TcpListener;
 
     #[test]
@@ -87,14 +86,17 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut input = BufReader::new(stream.try_clone().unwrap());
             let mut session = Session::accept(&mut input, &mut stream, name).unwrap();
-            let (run_id, received) = session.read_run(&mut input).unwrap();
+            let Message::Play(play) = session.read_request(&mut input).unwrap() else {
+                panic!("Expected play request");
+            };
+            let (run_id, received) = play.into_midi().unwrap();
             assert_eq!(received, events);
             let id = RunId { run_id };
             binary::write_frame(&mut stream, Message::Playing(id)).unwrap();
             let deadline = Instant::now() + TRANSFER_TIMEOUT;
             loop {
                 match session.read_control(&mut input, deadline) {
-                    Err(error) if wire::timed_out(&error) && Instant::now() < deadline => continue,
+                    Err(error) if timed_out(&error) && Instant::now() < deadline => continue,
                     ping => {
                         assert_eq!(ping.unwrap(), Message::Ping(id));
                         break;
@@ -107,6 +109,72 @@ mod tests {
         let client = Client::connect(endpoint.as_str(), "Klavier").unwrap();
         assert_eq!(client.receiver_name(), name);
         client.play(&events).unwrap();
+        receiver.join().unwrap();
+    }
+
+    #[test]
+    fn exchanges_instrument_parameters_on_separate_connections() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let receiver = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut session = Session::accept(&mut input, &mut stream, "Studio").unwrap();
+            assert!(matches!(
+                session.read_request(&mut input).unwrap(),
+                Message::GetParameters(_)
+            ));
+            // A typical instrument's full list is bigger than the 4 KiB control limit.
+            let parameters = (0..300)
+                .map(|id| ParameterInfo {
+                    id,
+                    name: format!("Instrument parameter {id}"),
+                    normalized_value: 0.75,
+                    ..Default::default()
+                })
+                .collect();
+            binary::write_frame(
+                &mut stream,
+                Message::Parameters(Parameters {
+                    class_id: "A1B2C3D4".into(),
+                    instrument_name: "Piano".into(),
+                    parameters,
+                }),
+            )
+            .unwrap();
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut session = Session::accept(&mut input, &mut stream, "Studio").unwrap();
+            let Message::SetParameters(update) = session.read_request(&mut input).unwrap() else {
+                panic!("Expected parameter update");
+            };
+            assert_eq!(update.class_id, "A1B2C3D4");
+            assert_eq!(
+                update.values,
+                [ParameterValue {
+                    id: 0,
+                    normalized_value: 0.25
+                }]
+            );
+            binary::write_frame(&mut stream, Message::ParametersSet(ParametersSet {})).unwrap();
+        });
+        let parameters = Client::connect(endpoint, "Sequencer")
+            .unwrap()
+            .get_parameters()
+            .unwrap();
+        assert_eq!(parameters.parameters.len(), 300);
+        assert_eq!(parameters.parameters[0].normalized_value, 0.75);
+        Client::connect(endpoint, "Sequencer")
+            .unwrap()
+            .set_parameters(SetParameters {
+                class_id: parameters.class_id,
+                values: vec![ParameterValue {
+                    id: 0,
+                    normalized_value: 0.25,
+                }],
+            })
+            .unwrap();
         receiver.join().unwrap();
     }
 
@@ -124,6 +192,7 @@ mod tests {
             Message::Hello(binary::Hello {
                 protocol_version: 4,
                 name: "klavier".to_owned(),
+                vst3_presets: false,
             }),
         )
         .unwrap();
