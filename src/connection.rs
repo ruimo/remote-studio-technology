@@ -193,6 +193,7 @@ mod tests {
                 protocol_version: 4,
                 name: "klavier".to_owned(),
                 vst3_presets: false,
+                vst3_preset_changes: false,
             }),
         )
         .unwrap();

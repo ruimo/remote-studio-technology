@@ -132,7 +132,7 @@ For a Rust sequencer, add `remote-studio-technology` as a dependency from crates
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.5.0", default-features = false }
+remote-studio-technology = { version = "0.6.0", default-features = false }
 ```
 
 To use a local checkout, replace the `version` field with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
@@ -154,6 +154,8 @@ To store instrument settings with a song, use `Client::get_parameters()` to obta
 The receiver applies these values to its current instrument and base preset. Only parameters exposed by the plug-in can be controlled this way; use a `.vstpreset` to preserve its private state as part of the base sound.
 
 For a complete project sound, use `Client::get_preset()` and `Client::set_preset(...)`. The client can keep the `.vstpreset` bytes with the song and send them back with the captured parameter values. The receiver keeps choosing which plug-in to load.
+
+For autosave, check `Client::supports_vst3_preset_changes()` and use `Client::poll_preset(...)` between playback runs. The receiver tracks VST3 editor parameter edits, dirty notifications, and parameter-value invalidation. It only writes a `.vstpreset` when a change is pending and at least one second has passed since the latest edit. Use `get_preset()` to capture manually when a plug-in does not report a change.
 
 For low-level access, `remote_studio_technology::protocol::binary` exposes framing and message types. For other languages, see [the wire protocol](PROTOCOL.md) and its Protobuf schema.
 
@@ -294,7 +296,7 @@ Rust 製シーケンサーからは、crates.io の `remote-studio-technology` �
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.5.0", default-features = false }
+remote-studio-technology = { version = "0.6.0", default-features = false }
 ```
 
 ローカルのチェックアウトを使う場合は、`version` の指定を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
@@ -316,6 +318,8 @@ client.play(&[
 設定値は受信側で読み込み済みの音源とプリセットに適用されます。操作できるのはプラグインが VST3 に公開したパラメータです。公開されていない設定を含むベース音色の保存には `.vstpreset` を使います。
 
 音色全体を曲に保存するには `Client::get_preset()` と `Client::set_preset(...)` を使えます。シーケンサー側で `.vstpreset` のデータと取得時の公開パラメータ値を保存し、復元時に送信します。使用するプラグインは受信側で選びます。
+
+自動保存には `Client::supports_vst3_preset_changes()` で対応を確認し、再生停止中に `Client::poll_preset(...)` を使います。受信機は VST3 のエディターによるパラメータ編集、状態の変更通知、パラメータ値の再取得要求を監視します。最後の変更から 1 秒以上経過した場合に限り、変更された `.vstpreset` を書き出します。通知を出さない変更は `get_preset()` で取得できます。
 
 フレーム処理やメッセージ型を直接使う場合は `remote_studio_technology::protocol::binary` を、他の言語から接続する場合は [通信プロトコル仕様](PROTOCOL.md)と Protobuf スキーマを参照してください。
 

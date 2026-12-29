@@ -12,7 +12,8 @@ use crate::protocol::{
 };
 
 pub use crate::protocol::binary::{
-    ParameterInfo, ParameterValue, Parameters, PresetSnapshot, SetParameters, SetPreset,
+    ParameterInfo, ParameterValue, Parameters, PresetRevision, PresetSnapshot, SetParameters,
+    SetPreset,
 };
 pub use crate::protocol::TimedEvent;
 
@@ -42,6 +43,7 @@ pub struct Client {
     frames: FrameReader,
     receiver_name: String,
     supports_vst3_presets: bool,
+    supports_vst3_preset_changes: bool,
 }
 
 impl Client {
@@ -66,6 +68,8 @@ impl Client {
         let mut frames = FrameReader::default();
         let reply = read_reply(&mut frames, &mut input, deadline, binary::MAX_CONTROL_BYTES)?;
         let supports_vst3_presets = matches!(&reply, Message::Hello(hello) if hello.vst3_presets);
+        let supports_vst3_preset_changes =
+            matches!(&reply, Message::Hello(hello) if hello.vst3_preset_changes);
         let receiver_name = binary::hello_name(reply)?;
         Ok(Self {
             stream,
@@ -73,6 +77,7 @@ impl Client {
             frames,
             receiver_name,
             supports_vst3_presets,
+            supports_vst3_preset_changes,
         })
     }
 
@@ -84,6 +89,11 @@ impl Client {
     /// Whether the receiver announced support for VST3 preset and parameter requests.
     pub fn supports_vst3_presets(&self) -> bool {
         self.supports_vst3_presets
+    }
+
+    /// Whether the receiver supports checking for changes to the instrument's state.
+    pub fn supports_vst3_preset_changes(&self) -> bool {
+        self.supports_vst3_preset_changes
     }
 
     /// Read the loaded instrument's class ID and exposed VST3 parameter metadata and values.
@@ -121,21 +131,66 @@ impl Client {
 
     /// Capture the loaded instrument's full state as a `.vstpreset`.
     pub fn get_preset(mut self) -> io::Result<PresetSnapshot> {
-        binary::write_frame(&mut self.stream, Message::GetPreset(GetPreset {}))?;
-        let deadline = Instant::now() + TRANSFER_TIMEOUT;
-        match read_reply(
-            &mut self.frames,
-            &mut self.input,
-            deadline,
-            binary::MAX_PRESET_FRAME_BYTES,
-        )? {
+        match self.request_preset(None)? {
             Message::PresetSnapshot(preset) => Ok(preset),
             reply => Err(remote_error(reply)),
         }
     }
 
+    /// Check for settled plug-in edits since `after`, capturing the preset only if it changed.
+    ///
+    /// Pass a default revision to establish a baseline without capturing. Reuse the revision
+    /// returned in either reply on the next call, after storing any returned snapshot.
+    pub fn poll_preset(mut self, after: PresetRevision) -> io::Result<PresetPoll> {
+        if !self.supports_vst3_preset_changes() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The receiver does not support checking for preset changes",
+            ));
+        }
+        match self.request_preset(Some(after.clone()))? {
+            Message::PresetRevision(revision) if !revision.session.is_empty() => {
+                Ok(PresetPoll::Unchanged(revision))
+            }
+            Message::PresetSnapshot(preset) => {
+                if !preset.revision.as_ref().is_some_and(|revision| {
+                    !after.session.is_empty()
+                        && revision.session == after.session
+                        && revision.number > after.number
+                }) {
+                    return Err(wire::invalid_data(
+                        "Snapshot has an unexpected preset revision",
+                    ));
+                }
+                Ok(PresetPoll::Changed(preset))
+            }
+            reply => Err(remote_error(reply)),
+        }
+    }
+
+    fn request_preset(&mut self, after: Option<PresetRevision>) -> io::Result<Message> {
+        binary::write_frame(&mut self.stream, Message::GetPreset(GetPreset { after }))?;
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
+        read_reply(
+            &mut self.frames,
+            &mut self.input,
+            deadline,
+            binary::MAX_PRESET_FRAME_BYTES,
+        )
+    }
+
     /// Restore a `.vstpreset` for the currently loaded instrument.
-    pub fn set_preset(mut self, preset: SetPreset) -> io::Result<()> {
+    pub fn set_preset(self, preset: SetPreset) -> io::Result<()> {
+        self.set_preset_with_revision(preset).map(drop)
+    }
+
+    /// Restore a preset and return the revision to watch for edits after the restore.
+    ///
+    /// Older receivers restore the preset but do not return a revision.
+    pub fn set_preset_with_revision(
+        mut self,
+        preset: SetPreset,
+    ) -> io::Result<Option<PresetRevision>> {
         binary::write_frame(&mut self.stream, Message::SetPreset(preset))?;
         let deadline = Instant::now() + TRANSFER_TIMEOUT;
         match read_reply(
@@ -144,7 +199,7 @@ impl Client {
             deadline,
             binary::MAX_CONTROL_BYTES,
         )? {
-            Message::PresetSet(_) => Ok(()),
+            Message::PresetSet(reply) => Ok(reply.revision),
             reply => Err(remote_error(reply)),
         }
     }
@@ -207,6 +262,14 @@ impl Client {
             }
         }
     }
+}
+
+/// Result of checking for settled plug-in edits.
+pub enum PresetPoll {
+    /// No snapshot; continue from this revision.
+    Unchanged(PresetRevision),
+    /// A snapshot of the new state, including its revision.
+    Changed(PresetSnapshot),
 }
 
 fn read_reply(

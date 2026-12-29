@@ -51,6 +51,7 @@ pub fn hello(name: &str) -> Message {
         protocol_version: VERSION,
         name: name.to_owned(),
         vst3_presets: false,
+        vst3_preset_changes: false,
     })
 }
 
@@ -59,6 +60,7 @@ pub fn receiver_hello(name: &str) -> Message {
         protocol_version: VERSION,
         name: name.to_owned(),
         vst3_presets: true,
+        vst3_preset_changes: true,
     })
 }
 
@@ -245,6 +247,7 @@ mod tests {
                 protocol_version,
                 name: "klavier".to_owned(),
                 vst3_presets: false,
+                vst3_preset_changes: false,
             })
         };
         for (version, expected) in [

@@ -22,6 +22,7 @@ message Frame {
     PresetSnapshot preset_snapshot = 14;
     SetPreset set_preset = 15;
     PresetSet preset_set = 16;
+    PresetRevision preset_revision = 17;
   }
 }
 
@@ -31,6 +32,8 @@ message Hello {
   string name = 2;
   // Set by receivers that support instrument parameters and full preset transfer.
   bool vst3_presets = 3;
+  // Set by receivers that support checking for plug-in edits with GetPreset.after.
+  bool vst3_preset_changes = 4;
 }
 
 message Play {
@@ -84,13 +87,23 @@ message ParameterValue {
 
 message ParametersSet {}
 
-message GetPreset {}
+message GetPreset {
+  // Omit for an unconditional capture; send an empty revision to start watching.
+  PresetRevision after = 1;
+}
+
+message PresetRevision {
+  // Opaque receiver instance identifier; changes when the receiver restarts.
+  string session = 1;
+  uint64 number = 2;
+}
 
 message PresetSnapshot {
   bytes data = 1;
   string instrument_name = 2;
   // Writable automatable values, used to synchronize controllers after restoring state.
   repeated ParameterValue values = 3;
+  PresetRevision revision = 4;
 }
 
 message SetPreset {
@@ -100,4 +113,6 @@ message SetPreset {
   repeated ParameterValue values = 3;
 }
 
-message PresetSet {}
+message PresetSet {
+  PresetRevision revision = 1;
+}

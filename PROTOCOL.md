@@ -192,6 +192,8 @@ Open a new connection for each request. A sequencer can save the class ID and de
 
 Supporting receivers advertise `hello.vst3_presets = true`. A client can set `play.expected_class_id` to the class ID it prepared; a supporting receiver replies with `VST3_CLASS_MISMATCH` instead of playing if the instrument has changed. Open a new connection for each operation. Paths on the sequencer do not need to exist on the receiver.
 
+Receivers that advertise `hello.vst3_preset_changes = true` accept `get_preset.after`. Send an empty `PresetRevision` to establish a baseline for the open song, then pass the revision from each successful `preset_revision` or `preset_snapshot` reply on the next check. The receiver returns `preset_revision` without writing a file when the sound is unchanged, still being edited, or the receiver instance changed. After a reported plug-in edit settles, it returns `preset_snapshot` with the new revision. An unconditional `get_preset` still works and can also return a revision with its snapshot. A `preset_set` reply can supply the baseline for the restored sound.
+
 ### Heartbeat
 
 During playback the client sends `ping` with the same run ID, and the receiver replies `pong`. If the receiver goes five seconds without a matching `ping`, or the client disconnects, the receiver ends the run and performs the MIDI cleanup described below. The current client sends `ping` about once per second.
@@ -430,6 +432,8 @@ stateDiagram-v2
 - `set_preset` は `.vstpreset` のデータ、ディレクトリを含まないファイル名（例 `Piano-1.vstpreset`）、任意のパラメータ値を受け取ります。不正なプリセットやファイル名、接続中の音源と異なるクラス ID は拒否します。パラメータ値が指定されていれば、プリセット復元後に適用して画面と音源の値を揃えます。オーディオ処理の再開後に `preset_set` が返ります。サンプルなどの外部リソースは受信側のプラグインが読み込みます。
 
 対応受信機は `hello.vst3_presets = true` を返します。`play.expected_class_id` を指定すると、準備した音源と受信機の音源が異なる場合は再生せず `VST3_CLASS_MISMATCH` を返します。どちらも要求ごとに接続します。シーケンサー側のファイルパスを受信側と共有する必要はありません。
+
+`hello.vst3_preset_changes = true` を返す受信機には `get_preset.after` を指定できます。開いている曲の監視を始めるには空の `PresetRevision` を送り、その後は `preset_revision` または `preset_snapshot` に含まれるリビジョンを次回の確認に使います。変更なし・編集中・受信機が再起動した場合は、ファイルを書き出さずに `preset_revision` を返します。プラグインが通知した変更が落ち着くと、新しいリビジョン付きの `preset_snapshot` を返します。条件なしの `get_preset` でも従来どおり取得でき、`preset_set` がリビジョンを返した場合は復元直後の基準として使えます。
 
 #### 接続の維持
 

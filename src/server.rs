@@ -17,6 +17,7 @@ use super::audio::{Audio, OpenedAudio};
 use super::connection::Session;
 use super::discovery::Discovery;
 use super::instrument::InstrumentRequest;
+use super::preset_changes::PresetChanges;
 use super::{preset, terminal, ServeOptions};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -85,19 +86,21 @@ pub(super) fn serve(
         let audio_ref = &mut audio;
         let worker = scope
             .spawn(move || serve_loop(listener_ref, audio_ref, stopping, receiver_name, &requests));
+        let mut changes = PresetChanges::new();
         let editor_result = if let Some(editor) = &mut editor {
             editor.run(
                 || worker.is_finished(),
-                || {
+                &mut changes,
+                |changes| {
                     if let Ok(request) = controls.try_recv() {
-                        request.service(&plugin);
+                        request.service(&plugin, changes);
                     }
                 },
             )
         } else {
             while !worker.is_finished() {
                 if let Ok(request) = controls.recv_timeout(POLL_INTERVAL) {
-                    request.service(&plugin);
+                    request.service(&plugin, &mut changes);
                 }
             }
             Ok(())

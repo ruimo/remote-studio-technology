@@ -8,6 +8,8 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
 use objc2_foundation::{ns_string, NSDate};
 use vst3_host::{plugin::ControlLink, Plugin, PluginWindow};
 
+use super::{instrument::observe_edits, preset_changes::PresetChanges};
+
 pub(super) struct Editor {
     window: PluginWindow,
     link: ControlLink,
@@ -50,18 +52,19 @@ impl Editor {
     pub(super) fn run(
         &mut self,
         server_finished: impl Fn() -> bool,
-        mut service_instrument: impl FnMut(),
+        changes: &mut PresetChanges,
+        mut service_instrument: impl FnMut(&mut PresetChanges),
     ) -> vst3_host::Result<()> {
         while !server_finished() && !self.window.closed_by_user() {
             autoreleasepool(|_| -> vst3_host::Result<()> {
                 self.link.service();
-                service_instrument();
+                service_instrument(changes);
                 // Lifecycle requests can reconfigure the processor. Service them between
                 // runs; the editor itself uses the separate control link during playback.
                 if let Ok(playing) = self.playing.try_lock() {
                     if !*playing {
                         if let Ok(mut plugin) = self.plugin.try_lock() {
-                            plugin.service_host_requests()?;
+                            observe_edits(&mut plugin, changes)?;
                         }
                     }
                 }

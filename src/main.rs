@@ -12,6 +12,8 @@ mod instrument;
 mod midi_file;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod preset;
+#[cfg(any(test, all(target_os = "macos", feature = "audio")))]
+mod preset_changes;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod recording;
 mod schedule;

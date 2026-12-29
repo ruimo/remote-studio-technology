@@ -6,13 +6,35 @@ use std::{fs, io};
 
 use remote_studio_technology::protocol::{
     binary::{
-        Message, ParameterInfo, ParameterValue, Parameters, ParametersSet, PresetSet,
-        PresetSnapshot, SetParameters, MAX_PARAMETER_VALUES, MAX_PRESET_FRAME_BYTES,
+        Message, ParameterInfo, ParameterValue, Parameters, ParametersSet, PresetRevision,
+        PresetSet, PresetSnapshot, SetParameters, MAX_PARAMETER_VALUES, MAX_PRESET_FRAME_BYTES,
     },
     invalid_data,
 };
 use remote_studio_technology::vstpreset::{valid_file_name, PresetState};
-use vst3_host::{parameters::Parameter, Plugin};
+use vst3_host::{parameters::Parameter, plugin::ParameterEditKind, Plugin};
+
+use super::preset_changes::PresetChanges;
+
+pub(super) fn observe_edits(
+    plugin: &mut Plugin,
+    changes: &mut PresetChanges,
+) -> vst3_host::Result<()> {
+    if take_edit_notifications(plugin)? {
+        changes.record_edit(Instant::now());
+    }
+    Ok(())
+}
+
+fn take_edit_notifications(plugin: &mut Plugin) -> vst3_host::Result<bool> {
+    let flags = plugin.service_host_requests()?;
+    let dirty = plugin.control_link().is_some_and(|link| link.take_dirty());
+    let parameter_edited = plugin
+        .take_parameter_edits()
+        .iter()
+        .any(|edit| edit.kind == ParameterEditKind::ValueChange);
+    Ok(dirty || parameter_edited || flags.param_values_changed())
+}
 
 pub(super) struct InstrumentRequest {
     pub(super) message: Message,
@@ -22,7 +44,7 @@ pub(super) struct InstrumentRequest {
 
 impl InstrumentRequest {
     // The VST3 edit controller must be used on the thread that loaded the plugin.
-    pub(super) fn service(self, plugin: &Mutex<Plugin>) {
+    pub(super) fn service(self, plugin: &Mutex<Plugin>, changes: &mut PresetChanges) {
         let result = plugin
             .lock()
             .map_err(|_| io::Error::other("VST3 plug-in lock poisoned"))
@@ -33,14 +55,18 @@ impl InstrumentRequest {
                         "Instrument request timed out",
                     ));
                 }
-                process_request(&mut plugin, self.message)
+                process_request(&mut plugin, changes, self.message)
             });
         let _ = self.reply.send(result);
     }
 }
 
-fn process_request(plugin: &mut Plugin, message: Message) -> io::Result<Message> {
-    plugin.service_host_requests().map_err(io::Error::other)?;
+fn process_request(
+    plugin: &mut Plugin,
+    changes: &mut PresetChanges,
+    message: Message,
+) -> io::Result<Message> {
+    observe_edits(plugin, changes).map_err(io::Error::other)?;
     match message {
         Message::GetParameters(_) => {
             let info = plugin.info();
@@ -71,41 +97,18 @@ fn process_request(plugin: &mut Plugin, message: Message) -> io::Result<Message>
                     .set_parameter(value.id, value.normalized_value)
                     .map_err(io::Error::other)?;
             }
+            take_edit_notifications(plugin).map_err(io::Error::other)?;
+            changes.restored();
             Ok(Message::ParametersSet(ParametersSet {}))
         }
-        Message::GetPreset(_) => {
-            let file = tempfile::NamedTempFile::new()?;
-            plugin
-                .save_vstpreset(file.path())
-                .map_err(io::Error::other)?;
-            if file.path().metadata()?.len() > MAX_PRESET_FRAME_BYTES as u64 {
-                return Err(invalid_data("VST3 preset exceeds the transfer limit"));
+        Message::GetPreset(request) => {
+            if let Some(revision) = request
+                .after
+                .and_then(|after| changes.skip_capture(after, Instant::now()))
+            {
+                return Ok(Message::PresetRevision(revision));
             }
-            let mut values: Vec<_> = plugin
-                .get_parameters()
-                .map_err(io::Error::other)?
-                .into_iter()
-                .filter(|parameter| {
-                    parameter.can_automate
-                        && !parameter.is_read_only
-                        && (0.0..=1.0).contains(&parameter.value)
-                })
-                .map(|parameter| ParameterValue {
-                    id: parameter.id,
-                    normalized_value: parameter.value,
-                })
-                .collect();
-            values.sort_unstable_by_key(|parameter| parameter.id);
-            if values.len() > MAX_PARAMETER_VALUES {
-                return Err(invalid_data(
-                    "The instrument exposes too many preset parameter values",
-                ));
-            }
-            Ok(Message::PresetSnapshot(PresetSnapshot {
-                data: fs::read(file.path())?,
-                instrument_name: plugin.info().name.clone(),
-                values,
-            }))
+            capture_preset(plugin, changes.revision().clone()).map(Message::PresetSnapshot)
         }
         Message::SetPreset(preset) => {
             if !valid_file_name(&preset.file_name) {
@@ -133,10 +136,50 @@ fn process_request(plugin: &mut Plugin, message: Message) -> io::Result<Message>
                     .set_parameter(value.id, value.normalized_value)
                     .map_err(io::Error::other)?;
             }
-            Ok(Message::PresetSet(PresetSet {}))
+            take_edit_notifications(plugin).map_err(io::Error::other)?;
+            changes.restored();
+            Ok(Message::PresetSet(PresetSet {
+                revision: Some(changes.revision().clone()),
+            }))
         }
         _ => Err(invalid_data("Expected a parameter or preset request")),
     }
+}
+
+fn capture_preset(plugin: &mut Plugin, revision: PresetRevision) -> io::Result<PresetSnapshot> {
+    let file = tempfile::NamedTempFile::new()?;
+    plugin
+        .save_vstpreset(file.path())
+        .map_err(io::Error::other)?;
+    if file.path().metadata()?.len() > MAX_PRESET_FRAME_BYTES as u64 {
+        return Err(invalid_data("VST3 preset exceeds the transfer limit"));
+    }
+    let mut values: Vec<_> = plugin
+        .get_parameters()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|parameter| {
+            parameter.can_automate
+                && !parameter.is_read_only
+                && (0.0..=1.0).contains(&parameter.value)
+        })
+        .map(|parameter| ParameterValue {
+            id: parameter.id,
+            normalized_value: parameter.value,
+        })
+        .collect();
+    values.sort_unstable_by_key(|parameter| parameter.id);
+    if values.len() > MAX_PARAMETER_VALUES {
+        return Err(invalid_data(
+            "The instrument exposes too many preset parameter values",
+        ));
+    }
+    Ok(PresetSnapshot {
+        data: fs::read(file.path())?,
+        instrument_name: plugin.info().name.clone(),
+        values,
+        revision: Some(revision),
+    })
 }
 
 fn validate_update(
