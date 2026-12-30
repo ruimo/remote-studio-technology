@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="246" viewBox="0 0 800 246" role="img" aria-labelledby="title description">
+  <title id="title">Before: Record in a DAW</title>
+  <desc id="description">Start recording in the DAW that hosts the VST3 instrument. Switch to the sequencer to start playback, then return to the DAW to stop recording after playback.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#296093"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="244" rx="16" fill="#f5f8fc" stroke="#b9c9db"/>
+  <g stroke="#9bb2cd">
+    <rect x="24" y="60" width="752" height="72" rx="10" fill="#e1edfa"/>
+    <rect x="24" y="152" width="752" height="72" rx="10" fill="#fff0df" stroke="#d2b79a"/>
+    <path d="M200 60v72 M200 152v72" fill="none"/>
+    <rect x="224" y="168" width="156" height="40" rx="8" fill="#fff"/>
+    <rect x="410" y="76" width="156" height="40" rx="8" fill="#fff"/>
+    <rect x="596" y="168" width="156" height="40" rx="8" fill="#fff"/>
+  </g>
+  <g fill="none" stroke="#296093" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M380 188h15V96h14"/>
+    <path d="M566 96h15v92h14"/>
+  </g>
+
+  <g font-family="system-ui, sans-serif" text-anchor="middle" fill="#142d47">
+    <text x="400" y="36" font-size="20" font-weight="700">Before: Record in a DAW</text>
+    <g font-size="16" font-weight="700">
+      <text x="112" y="101">Sequencer</text>
+      <text x="112" y="184">DAW (Mac)</text>
+    </g>
+    <text x="112" y="204" fill="#385370" font-size="14">VST3 instrument</text>
+    <g font-size="15" font-weight="600">
+      <text x="302" y="193">1. Start recording</text>
+      <text x="488" y="101">2. Start playback</text>
+      <text x="674" y="193">3. Stop recording</text>
+    </g>
+  </g>
+</svg>

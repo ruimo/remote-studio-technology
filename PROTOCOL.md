@@ -54,7 +54,7 @@ After receiving `playing`, the client can send the following messages with the s
 
 1. The client sends the five-byte preface `00 52 53 54 0a` (hex) and waits for the receiver to send the same preface.
 2. The client sends a `Frame` containing `hello` with `protocol_version = 3` and its client name. The receiver replies with its own `hello` and receiver name, or with `error` and closes the connection. Both use the `name` field, a nonempty string that may contain spaces. Names identify the sender and do not need to match. The protocol version must match.
-3. The client sends a `Frame` containing `play`, `get_parameters`, `set_parameters`, `get_preset`, `set_preset`, `start_recording`, or `stop_recording` and waits for the corresponding reply or `error`.
+3. The client sends a `Frame` containing `play`, `get_parameters`, `set_parameters`, `get_preset`, `set_preset`, `start_recording`, `stop_recording`, or `get_output_level` and waits for the corresponding reply or `error`.
 
 The `protocol_version` field identifies the RST wire protocol version. The `.proto` file's `syntax = "proto3"` selects the Protocol Buffers schema syntax and is independent of the version sent in `hello`.
 
@@ -210,6 +210,13 @@ Receivers that advertise `hello.aiff_recording = true` support recording the ste
 - Send `start_recording` with a unique client-chosen `id` of 1–128 ASCII letters, digits, underscores, or hyphens. The receiver replies with `recording_started` and the same ID. While that ID is active, a duplicate start returns the same acknowledgement without restarting capture. A competing start gets an error.
 - Send `stop_recording` with the same ID. The receiver finalizes the AIFF, replies with `recording_stopped.byte_len`, then sends `recording_chunk` frames until their concatenated `data` reaches that byte count. Each chunk carries 1–65,536 bytes. An `error` or premature disconnect means the client did not receive the complete recording.
 - The latest remote result stays available by ID until another remote recording finishes or fails, or the receiver restarts. Repeat `stop_recording` to download it again. An unknown ID cannot stop another recording; the ID identifies a take and is not a credential.
+
+#### Automated recording from a sequencer
+
+1. Check that the receiver advertises `hello.aiff_recording = true`. Send `start_recording` with a new recording ID and wait for `recording_started`.
+2. Send `play` on a new connection and wait for `finished` with the matching `run_id`.
+3. If the receiver also advertises `hello.output_levels = true`, use [`get_output_level`](#stereo-output-levels) on a new connection for each reading after playback to capture the decay. For example, the sequencer can wait until both channel peaks remain below a threshold for a chosen interval. Skip readings with `end_frame = 0` and don't count the same `end_frame` twice. The sequencer decides when to stop.
+4. Send `stop_recording` with the recording ID on a new connection and save the AIFF. For unattended batch recording, repeat these steps for each song with a new recording ID, waiting for the complete AIFF transfer before starting the next take.
 
 ### Heartbeat
 
@@ -373,7 +380,7 @@ stateDiagram-v2
    | `08`–`09` | `12 16` | `12` は `Hello` のフィールド 2（`name`）のタグ。`16` は名前の UTF-8 バイト数（22 バイト）。 |
    | `0a`–`1f` | `72 65 6d 6f 74 65 2d 73 74 75 64 69 6f 2d 72 65 63 65 69 76 65 72` | `remote-studio-receiver` の UTF-8 バイト列。 |
 
-3. クライアントは `play`、`get_parameters`、`set_parameters`、`get_preset`、`set_preset`、`start_recording`、`stop_recording` のいずれかを含む `Frame` を送り、対応する返信または `error` を待ちます。以下は `play` の場合です。
+3. クライアントは `play`、`get_parameters`、`set_parameters`、`get_preset`、`set_preset`、`start_recording`、`stop_recording`、`get_output_level` のいずれかを含む `Frame` を送り、対応する返信または `error` を待ちます。以下は `play` の場合です。
 
    クライアント → 受信機：`play`（`run_id = 42`）。MIDI チャンネル 1 のノート番号 60 を開始時に鳴らし、2 秒後に止める例です。
 
@@ -468,6 +475,13 @@ stateDiagram-v2
 - `start_recording` に、ASCII の英数字・アンダースコア・ハイフンからなる 1〜128 文字の一意な `id` を付けます。受信機は同じ ID で `recording_started` を返します。録音中の ID で開始を再送した場合は録音をやり直さず同じ応答を返し、別の ID で開始した場合はエラーを返します。
 - `stop_recording` に同じ ID を付けると、受信機は AIFF を確定し、`recording_stopped.byte_len` に続いて `recording_chunk` を送ります。各 `data` は 1〜65,536 バイトで、連結すると指定バイト数の AIFF になります。`error` や途中切断の場合は転送失敗として扱います。
 - 次のリモート録音が完了・失敗するか、受信機が再起動するまでは、同じ ID の `stop_recording` を再送してダウンロードし直せます。存在しない ID では別の録音を停止できません。ID は録音の識別子であり、認証情報ではありません。
+
+##### シーケンサーからの自動録音
+
+1. 受信機が `hello.aiff_recording = true` を返すことを確認します。新しい録音 ID を付けて `start_recording` を送り、`recording_started` を待ちます。
+2. 新しい接続で `play` を送り、同じ `run_id` の `finished` を待ちます。
+3. 受信機が `hello.output_levels = true` も返す場合は、再生後も余韻を録音するために [`get_output_level`](#ステレオ出力レベル) で出力レベルを取得できます。取得のたびに新しい接続を使います。たとえば左右両方のピークが一定時間しきい値を下回るまで待ちます。`end_frame = 0` の値は使わず、同じ `end_frame` の測定結果は重複して数えません。停止するタイミングはシーケンサーが決めます。
+4. 新しい接続で録音 ID を付けた `stop_recording` を送り、AIFF を保存します。複数の曲を無人で録音するには、AIFF の転送が完了するたびに、新しい録音 ID で次の曲の録音を開始します。
 
 #### 接続の維持
 

@@ -14,6 +14,7 @@ Remote instrument hosting with sample-accurate event scheduling.
 * **Write a sequencer in a language you know.** For example, generate a performance in Python, send the timed events before playback, and let RST handle when each note sounds. Taking longer to generate the events delays the start without changing the timing of chords and phrases.
 * **Fast playback processing in Rust.** The Rust receiver uses the audio clock to pass each event to the instrument at its scheduled sample position.
 * **Run the instrument on another Mac.** The receiving Mac runs the VST3 instrument and handles audio output. Try a different instrument or preset with the same performance, without setting up a DAW or a USB MIDI interface on the Mac.
+* **[Record remotely from your sequencer.](#record-remotely-from-your-sequencer)** Automate recording, playback, and saving the resulting AIFF without switching to a DAW.
 * **[Save the instrument sound with the song.](#save-the-instrument-sound-with-the-song)** A sequencer can store the remote instrument's `.vstpreset` alongside the performance data and restore it before playback.
 * **Start with a MIDI file.** Use the included `remote-studio play` command to try your setup with a MIDI file before connecting your own sequencer.
 
@@ -35,6 +36,22 @@ In live performance, it's important to hear each note as soon as you play it. A 
 ![A sequencer sends timestamped events over the network to RST, which runs the instrument plug-in.](images/rst-network.svg)
 
 The RST receiver takes in timestamped performance events over the network and schedules them using its own audio clock. Even if network arrival times vary, events with the same timestamp are passed to the instrument at the same sample position. The receiver hosts the instrument plug-in and plays audio through its own output device, so you don't need a separate DAW, USB MIDI interfaces, or any MIDI routing within the same PC or Mac.
+
+### Record remotely from your sequencer
+
+With a VST3 instrument loaded in a DAW, you start recording in the DAW, switch to the sequencer to start playback, then return to the DAW to stop recording when the performance ends.
+
+![Before: Start recording in the DAW, start playback in the sequencer, then return to the DAW to stop recording.](images/daw-recording.svg)
+
+Once the RST receiver is running, your sequencer can automate the whole take. It starts recording on the receiving Mac, plays the performance and waits for playback to finish, then stops recording and saves the returned stereo AIFF on the sequencer's machine.
+
+![With RST: The sequencer starts the remote recording, plays and waits, then stops recording and saves the AIFF returned by the receiver.](images/rst-remote-recording.svg)
+
+RST also provides an API to read the receiver's audio output levels. The sequencer can monitor those levels and stop recording automatically—for example, once playback has finished and the output has stayed below a threshold long enough for the sound to decay.
+
+A non-interactive sequencer can repeat this process for a list of songs, recording and saving each one unattended.
+
+See [Record the receiver's output](#record-the-receivers-output) for CLI commands and the Rust API, or [Automated recording from a sequencer](PROTOCOL.md#automated-recording-from-a-sequencer) for the wire-protocol sequence.
 
 ### Save the instrument sound with the song
 
@@ -199,6 +216,7 @@ Remote Studio Technology（RST）は、別のマシンにある音源をサン�
 * **使い慣れた言語でシーケンサーを書ける。** たとえば Python で演奏データを作り、再生前にまとめて送れば、発音のタイミングは RST に任せられます。演奏データの生成に時間がかかっても、再生が始まれば、和音やフレーズは指定したタイミングで鳴ります。
 * **Rust 製の受信機が演奏イベントを高速に処理する。** 受信側のオーディオクロックに合わせて、各イベントを指定のサンプル位置で音源に渡します。
 * **音源の処理は別の Mac に任せられる。** VST3 音源の動作とオーディオ出力は受信側が担当します。Mac 側に DAW や USB-MIDI インターフェイスを用意せず、同じ演奏データで音源やプリセットを変えて試せます。
+* **[シーケンサーだけでリモート録音できる。](#シーケンサーだけでリモート録音)** DAW に切り替えることなく、録音開始から再生、録音停止、AIFF の保存まで自動化できます。
 * **[音色を曲と一緒に保存できる。](#音色を曲と一緒に保存)** シーケンサーで、受信側の音色を `.vstpreset` として演奏データと一緒に保存し、再生前に復元できます。
 * **手持ちの MIDI ファイルですぐに試せる。** 付属の `remote-studio play` コマンドで、自作シーケンサーをつなぐ前に、別の Mac の音源で再生を試せます。
 
@@ -220,6 +238,22 @@ MIDI ケーブルの通信速度は 31,250 bps です。USB にはより広い�
 ![シーケンサーがタイムスタンプ付きのイベントをネットワークで RST に送り、RST が音源プラグインを動かす。](images/rst-network.svg)
 
 RST の受信機はタイムスタンプが付いた演奏イベントをネットワーク経由で受け取って、受信側のオーディオクロックに合わせて再生します。ネットワークでの到着時刻にゆらぎがあっても、同じタイムスタンプのイベントは同じサンプル位置で音源に渡します。RST 受信機自身が音源プラグインを動かし、受信側のオーディオデバイスから音を出すので、外部 DAW や USB-MIDI インターフェイスは不要ですし、面倒な同一PC/Mac内でのMIDIのルーティングすら不要です。
+
+#### シーケンサーだけでリモート録音
+
+従来は、VST3 音源を読み込んだ DAW で録音を開始し、シーケンサーに切り替えて演奏を再生し、演奏が終わったら DAW に戻って録音を停止していました。
+
+![従来の操作：DAW で録音開始 → シーケンサーで再生開始 → DAW で録音停止。](images/daw-recording.svg)
+
+RST 受信機を起動しておけば、録音の一連の操作をシーケンサー側だけで自動化できます。シーケンサーが受信側の Mac で録音を開始し、演奏を再生して終了を待ちます。その後、録音を停止し、受信機から返ってきたステレオ AIFF を手元に保存します。
+
+![RST での操作：シーケンサーが録音開始 → 再生して終了を待つ → 録音を停止して受信機から届いた AIFF を保存。](images/rst-remote-recording.svg)
+
+RST には、受信側のオーディオ出力レベルを取得する API もあります。シーケンサーはそのレベルを監視し、たとえば再生終了後、余韻が収まって出力レベルが一定時間しきい値を下回り続けたら、自動で録音を停止できます。
+
+非対話式のシーケンサーを用意すれば、曲リストに沿ってこの手順を繰り返し、人手を介さずに多くの曲を順番に録音して保存できます。
+
+コマンド例と Rust API は「[受信側の出力を録音する](#受信側の出力を録音する)」、通信手順は「[シーケンサーからの自動録音](PROTOCOL.md#シーケンサーからの自動録音)」を参照してください。
 
 #### 音色を曲と一緒に保存
 
