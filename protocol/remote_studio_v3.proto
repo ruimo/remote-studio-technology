@@ -23,6 +23,11 @@ message Frame {
     SetPreset set_preset = 15;
     PresetSet preset_set = 16;
     PresetRevision preset_revision = 17;
+    RecordingId start_recording = 18;
+    RecordingId recording_started = 19;
+    RecordingId stop_recording = 20;
+    RecordingStopped recording_stopped = 21;
+    RecordingChunk recording_chunk = 22;
   }
 }
 
@@ -34,6 +39,8 @@ message Hello {
   bool vst3_presets = 3;
   // Set by receivers that support checking for plug-in edits with GetPreset.after.
   bool vst3_preset_changes = 4;
+  // Set by receivers that support remote AIFF recording.
+  bool aiff_recording = 5;
 }
 
 message Play {
@@ -115,4 +122,18 @@ message SetPreset {
 
 message PresetSet {
   PresetRevision revision = 1;
+}
+
+message RecordingId {
+  // Client-chosen ID: 1–128 ASCII letters, digits, underscores, or hyphens.
+  string id = 1;
+}
+
+message RecordingStopped {
+  // Total bytes of the finalized AIFF, sent immediately in RecordingChunk frames.
+  uint64 byte_len = 1;
+}
+
+message RecordingChunk {
+  bytes data = 1;
 }

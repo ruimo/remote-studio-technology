@@ -2,7 +2,7 @@
 
 [日本語](#日本語)
 
-The receiver accepts one client at a time and one request per TCP connection: playback, a VST3 parameter operation, or a VST3 preset operation. Connect to a receiver on a trusted network. The receiver chooses the instrument and audio device locally.
+The receiver processes one TCP connection at a time and one request per connection. It starts the next handshake only after the current connection closes, including after playback or an AIFF transfer. A waiting client can time out during its handshake. Connect to a receiver on a trusted network. The receiver chooses the instrument and audio device locally.
 
 ## Version 3: Protocol Buffers
 
@@ -54,7 +54,7 @@ After receiving `playing`, the client can send the following messages with the s
 
 1. The client sends the five-byte preface `00 52 53 54 0a` (hex) and waits for the receiver to send the same preface.
 2. The client sends a `Frame` containing `hello` with `protocol_version = 3` and its client name. The receiver replies with its own `hello` and receiver name, or with `error` and closes the connection. Both use the `name` field, a nonempty string that may contain spaces. Names identify the sender and do not need to match. The protocol version must match.
-3. The client sends a `Frame` containing `play`, `get_parameters`, `set_parameters`, `get_preset`, or `set_preset` and waits for the corresponding reply or `error`.
+3. The client sends a `Frame` containing `play`, `get_parameters`, `set_parameters`, `get_preset`, `set_preset`, `start_recording`, or `stop_recording` and waits for the corresponding reply or `error`.
 
 The `protocol_version` field identifies the RST wire protocol version. The `.proto` file's `syntax = "proto3"` selects the Protocol Buffers schema syntax and is independent of the version sent in `hello`.
 
@@ -69,7 +69,7 @@ For a nonzero unsupported protocol version in `hello`, the receiver sends `Frame
 
 The first token is the error code. The `client` and `receiver` values are decimal protocol versions. A missing or zero `protocol_version` is an invalid greeting.
 
-After the preface, each frame is a four-byte unsigned big-endian length followed by exactly that many bytes of serialized `remote_studio.v3.Frame`. The length excludes the prefix and must be nonzero. `preset_snapshot` and `set_preset` frames are limited to 32 MiB; `play`, `parameters`, and `set_parameters` to 2 MiB; other frames to 4 KiB. No line delimiters are used. A frame must contain a recognized `message` variant. Each peer has five seconds to send its greeting; the client has five seconds to upload the request after the greeting.
+After the preface, each frame is a four-byte unsigned big-endian length followed by exactly that many bytes of serialized `remote_studio.v3.Frame`. The length excludes the prefix and must be nonzero. `preset_snapshot` and `set_preset` frames are limited to 32 MiB; `play`, `parameters`, and `set_parameters` to 2 MiB; `recording_chunk` to 64 KiB + 16 bytes; other frames to 4 KiB. No line delimiters are used. A frame must contain a recognized `message` variant. Each peer has five seconds to send its greeting; the client has five seconds to upload the request after the greeting.
 
 #### Wire examples
 
@@ -194,6 +194,14 @@ Supporting receivers advertise `hello.vst3_presets = true`. A client can set `pl
 
 Receivers that advertise `hello.vst3_preset_changes = true` accept `get_preset.after`. Send an empty `PresetRevision` to establish a baseline for the open song, then pass the revision from each successful `preset_revision` or `preset_snapshot` reply on the next check. The receiver returns `preset_revision` without writing a file when the sound is unchanged, still being edited, or the receiver instance changed. After a reported plug-in edit settles, it returns `preset_snapshot` with the new revision. An unconditional `get_preset` still works and can also return a revision with its snapshot. A `preset_set` reply can supply the baseline for the restored sound.
 
+### AIFF recording
+
+Receivers that advertise `hello.aiff_recording = true` support recording the stereo output at the device sample rate as 24-bit PCM AIFF. Open one connection to start recording, a new connection for each playback, and a final connection to stop and download. Recording continues after playback finishes until stopped. The receiver shares one recorder between its terminal and network clients.
+
+- Send `start_recording` with a unique client-chosen `id` of 1–128 ASCII letters, digits, underscores, or hyphens. The receiver replies with `recording_started` and the same ID. While that ID is active, a duplicate start returns the same acknowledgement without restarting capture. A competing start gets an error.
+- Send `stop_recording` with the same ID. The receiver finalizes the AIFF, replies with `recording_stopped.byte_len`, then sends `recording_chunk` frames until their concatenated `data` reaches that byte count. Each chunk carries 1–65,536 bytes. An `error` or premature disconnect means the client did not receive the complete recording.
+- The latest remote result stays available by ID until another remote recording finishes or fails, or the receiver restarts. Repeat `stop_recording` to download it again. An unknown ID cannot stop another recording; the ID identifies a take and is not a credential.
+
 ### Heartbeat
 
 During playback the client sends `ping` with the same run ID, and the receiver replies `pong`. If the receiver goes five seconds without a matching `ping`, or the client disconnects, the receiver ends the run and performs the MIDI cleanup described below. The current client sends `ping` about once per second.
@@ -206,7 +214,7 @@ When the receiver gets a `stop` with the same run ID, it discards pending events
 
 [English](#remote-studio-technology-wire-protocol)
 
-受信機は一度に 1 クライアントと接続し、TCP 接続 1 本につき再生・VST3 パラメータ操作・VST3 プリセット操作のいずれか 1 件を受け付けます。信頼できるネットワーク内で接続してください。音源とオーディオデバイスは受信側で選びます。
+受信機は一度に TCP 接続 1 本を処理し、接続ごとに要求を 1 件受け付けます。再生や AIFF 転送など、現在の接続の処理が終わって接続を閉じてから次のハンドシェイクを始めます。待機中のクライアントではハンドシェイクがタイムアウトすることがあります。信頼できるネットワーク内で接続してください。音源とオーディオデバイスは受信側で選びます。
 
 ### バージョン 3：Protocol Buffers
 
@@ -356,7 +364,7 @@ stateDiagram-v2
    | `08`–`09` | `12 16` | `12` は `Hello` のフィールド 2（`name`）のタグ。`16` は名前の UTF-8 バイト数（22 バイト）。 |
    | `0a`–`1f` | `72 65 6d 6f 74 65 2d 73 74 75 64 69 6f 2d 72 65 63 65 69 76 65 72` | `remote-studio-receiver` の UTF-8 バイト列。 |
 
-3. クライアントは `play`、`get_parameters`、`set_parameters`、`get_preset`、`set_preset` のいずれかを含む `Frame` を送り、対応する返信または `error` を待ちます。以下は `play` の場合です。
+3. クライアントは `play`、`get_parameters`、`set_parameters`、`get_preset`、`set_preset`、`start_recording`、`stop_recording` のいずれかを含む `Frame` を送り、対応する返信または `error` を待ちます。以下は `play` の場合です。
 
    クライアント → 受信機：`play`（`run_id = 42`）。MIDI チャンネル 1 のノート番号 60 を開始時に鳴らし、2 秒後に止める例です。
 
@@ -405,7 +413,7 @@ stateDiagram-v2
    | `04`–`05` | `42 19` | `42` は `Frame` のフィールド 8（`error`）のタグ。`19` は UTF-8 文字列の長さ（25 バイト）。 |
    | `06`–`1e` | `55 6e 73 75 70 70 6f 72 74 65 64 20 65 76 65 6e 74 20 74 79 70 65 3a 20 32` | `Unsupported event type: 2` の UTF-8 バイト列。 |
 
-プリアンブル以降は、4 バイトの符号なしビッグエンディアン整数でフレーム本体のバイト数を示し、直後にその長さの `remote_studio.v3.Frame` のシリアライズデータを送ります。長さに先頭の 4 バイトは含めず、0 は無効です。本体の上限は `preset_snapshot` と `set_preset` が 32 MiB、`play`、`parameters`、`set_parameters` が 2 MiB、それ以外が 4 KiB です。改行による区切りはありません。`Frame` の `message` には受信側が認識できる項目を設定してください。クライアントと受信機はそれぞれ 5 秒以内に `hello` を送り、クライアントは握手後 5 秒以内に要求を送り終える必要があります。
+プリアンブル以降は、4 バイトの符号なしビッグエンディアン整数でフレーム本体のバイト数を示し、直後にその長さの `remote_studio.v3.Frame` のシリアライズデータを送ります。長さに先頭の 4 バイトは含めず、0 は無効です。本体の上限は `preset_snapshot` と `set_preset` が 32 MiB、`play`、`parameters`、`set_parameters` が 2 MiB、`recording_chunk` が 64 KiB + 16 バイト、それ以外が 4 KiB です。改行による区切りはありません。`Frame` の `message` には受信側が認識できる項目を設定してください。クライアントと受信機はそれぞれ 5 秒以内に `hello` を送り、クライアントは握手後 5 秒以内に要求を送り終える必要があります。
 
 #### 再生
 
@@ -434,6 +442,14 @@ stateDiagram-v2
 対応受信機は `hello.vst3_presets = true` を返します。`play.expected_class_id` を指定すると、準備した音源と受信機の音源が異なる場合は再生せず `VST3_CLASS_MISMATCH` を返します。どちらも要求ごとに接続します。シーケンサー側のファイルパスを受信側と共有する必要はありません。
 
 `hello.vst3_preset_changes = true` を返す受信機には `get_preset.after` を指定できます。開いている曲の監視を始めるには空の `PresetRevision` を送り、その後は `preset_revision` または `preset_snapshot` に含まれるリビジョンを次回の確認に使います。変更なし・編集中・受信機が再起動した場合は、ファイルを書き出さずに `preset_revision` を返します。プラグインが通知した変更が落ち着くと、新しいリビジョン付きの `preset_snapshot` を返します。条件なしの `get_preset` でも従来どおり取得でき、`preset_set` がリビジョンを返した場合は復元直後の基準として使えます。
+
+#### AIFF 録音
+
+`hello.aiff_recording = true` を返す受信機は、出力デバイスと同じサンプルレートでステレオ出力を 24 ビット PCM AIFF に録音できます。録音開始、再生、録音停止とダウンロードは、それぞれ TCP 接続を順に開いて行います。再生が終了しても停止するまで録音は続きます。受信機側のターミナル操作とネットワーク操作を合わせて同時に 1 件を録音できます。
+
+- `start_recording` に、ASCII の英数字・アンダースコア・ハイフンからなる 1〜128 文字の一意な `id` を付けます。受信機は同じ ID で `recording_started` を返します。録音中の ID で開始を再送した場合は録音をやり直さず同じ応答を返し、別の ID で開始した場合はエラーを返します。
+- `stop_recording` に同じ ID を付けると、受信機は AIFF を確定し、`recording_stopped.byte_len` に続いて `recording_chunk` を送ります。各 `data` は 1〜65,536 バイトで、連結すると指定バイト数の AIFF になります。`error` や途中切断の場合は転送失敗として扱います。
+- 次のリモート録音が完了・失敗するか、受信機が再起動するまでは、同じ ID の `stop_recording` を再送してダウンロードし直せます。存在しない ID では別の録音を停止できません。ID は録音の識別子であり、認証情報ではありません。
 
 #### 接続の維持
 

@@ -18,6 +18,10 @@ pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_CONTROL_BYTES: usize = 4 * 1024;
 pub const MAX_PRESET_FRAME_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PARAMETER_VALUES: usize = 2048;
+pub const RECORDING_CHUNK_BYTES: usize = 64 * 1024;
+pub const MAX_RECORDING_CHUNK_FRAME_BYTES: usize = RECORDING_CHUNK_BYTES + 16;
+pub const MIN_AIFF_BYTES: u64 = 54;
+pub const MAX_AIFF_BYTES: u64 = u32::MAX as u64 + 8;
 
 pub fn read_preface(reader: &mut impl BufRead, deadline: Instant) -> io::Result<()> {
     let mut remaining = PREFACE;
@@ -52,6 +56,7 @@ pub fn hello(name: &str) -> Message {
         name: name.to_owned(),
         vst3_presets: false,
         vst3_preset_changes: false,
+        aiff_recording: false,
     })
 }
 
@@ -61,6 +66,7 @@ pub fn receiver_hello(name: &str) -> Message {
         name: name.to_owned(),
         vst3_presets: true,
         vst3_preset_changes: true,
+        aiff_recording: true,
     })
 }
 
@@ -120,7 +126,25 @@ fn message_limit(message: &Message) -> usize {
     match message {
         Message::PresetSnapshot(_) | Message::SetPreset(_) => MAX_PRESET_FRAME_BYTES,
         Message::Play(_) | Message::Parameters(_) | Message::SetParameters(_) => MAX_FRAME_BYTES,
+        Message::RecordingChunk(_) => MAX_RECORDING_CHUNK_FRAME_BYTES,
         _ => MAX_CONTROL_BYTES,
+    }
+}
+
+impl RecordingId {
+    pub fn validate(&self) -> io::Result<()> {
+        if self.id.is_empty()
+            || self.id.len() > 128
+            || !self
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(invalid_data(
+                "Recording ID must be 1–128 ASCII letters, digits, underscores, or hyphens",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -248,6 +272,7 @@ mod tests {
                 name: "klavier".to_owned(),
                 vst3_presets: false,
                 vst3_preset_changes: false,
+                aiff_recording: false,
             })
         };
         for (version, expected) in [

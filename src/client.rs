@@ -1,4 +1,4 @@
-//! Blocking playback client for a Remote Studio receiver.
+//! Blocking client for a Remote Studio receiver.
 
 use std::io::{self, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::{
     self as wire,
-    binary::{self, FrameReader, GetParameters, GetPreset, Message, Play, RunId},
+    binary::{self, FrameReader, GetParameters, GetPreset, Message, Play, RecordingId, RunId},
     TRANSFER_TIMEOUT,
 };
 
@@ -23,7 +23,8 @@ static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A connection to a receiver, ready to send one request.
 ///
-/// Open a new `Client` for each playback, parameter, or preset request.
+/// Open a new `Client` for each playback, parameter, preset, or recording request.
+/// The receiver handles one connection at a time, so finish one before opening the next.
 /// `play` keeps its connection alive until the receiver reports completion.
 ///
 /// ```no_run
@@ -44,6 +45,7 @@ pub struct Client {
     receiver_name: String,
     supports_vst3_presets: bool,
     supports_vst3_preset_changes: bool,
+    supports_aiff_recording: bool,
 }
 
 impl Client {
@@ -70,6 +72,8 @@ impl Client {
         let supports_vst3_presets = matches!(&reply, Message::Hello(hello) if hello.vst3_presets);
         let supports_vst3_preset_changes =
             matches!(&reply, Message::Hello(hello) if hello.vst3_preset_changes);
+        let supports_aiff_recording =
+            matches!(&reply, Message::Hello(hello) if hello.aiff_recording);
         let receiver_name = binary::hello_name(reply)?;
         Ok(Self {
             stream,
@@ -78,6 +82,7 @@ impl Client {
             receiver_name,
             supports_vst3_presets,
             supports_vst3_preset_changes,
+            supports_aiff_recording,
         })
     }
 
@@ -94,6 +99,86 @@ impl Client {
     /// Whether the receiver supports checking for changes to the instrument's state.
     pub fn supports_vst3_preset_changes(&self) -> bool {
         self.supports_vst3_preset_changes
+    }
+
+    /// Whether the receiver supports starting and downloading AIFF recordings.
+    pub fn supports_aiff_recording(&self) -> bool {
+        self.supports_aiff_recording
+    }
+
+    /// Start recording the receiver's stereo output under a caller-chosen ID.
+    ///
+    /// Recording continues after this connection closes, including across playback requests.
+    /// Retry with the same ID to confirm a start if the reply was lost.
+    pub fn start_recording(mut self, id: &str) -> io::Result<()> {
+        let id = self.recording_id(id)?;
+        binary::write_frame(&mut self.stream, Message::StartRecording(id.clone()))?;
+        match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            Instant::now() + TRANSFER_TIMEOUT,
+            binary::MAX_CONTROL_BYTES,
+        )? {
+            Message::RecordingStarted(started) if started == id => Ok(()),
+            reply => Err(remote_error(reply)),
+        }
+    }
+
+    /// Stop recording and stream the finalized AIFF to `output`.
+    ///
+    /// If an error occurs, `output` may contain a partial file. Retry on a new
+    /// connection with the same ID and a fresh writer. The receiver retains its
+    /// latest remote result until another remote recording finishes or fails.
+    pub fn stop_recording(mut self, id: &str, output: &mut impl Write) -> io::Result<()> {
+        let id = self.recording_id(id)?;
+        binary::write_frame(&mut self.stream, Message::StopRecording(id))?;
+        let mut remaining = match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            Instant::now() + TRANSFER_TIMEOUT,
+            binary::MAX_CONTROL_BYTES,
+        )? {
+            Message::RecordingStopped(stopped)
+                if (binary::MIN_AIFF_BYTES..=binary::MAX_AIFF_BYTES)
+                    .contains(&stopped.byte_len) =>
+            {
+                stopped.byte_len
+            }
+            Message::RecordingStopped(_) => return Err(wire::invalid_data("Invalid AIFF length")),
+            reply => return Err(remote_error(reply)),
+        };
+        while remaining > 0 {
+            let chunk = match read_reply(
+                &mut self.frames,
+                &mut self.input,
+                Instant::now() + TRANSFER_TIMEOUT,
+                binary::MAX_RECORDING_CHUNK_FRAME_BYTES,
+            )? {
+                Message::RecordingChunk(chunk) => chunk.data,
+                reply => return Err(remote_error(reply)),
+            };
+            if chunk.is_empty()
+                || chunk.len() > binary::RECORDING_CHUNK_BYTES
+                || chunk.len() as u64 > remaining
+            {
+                return Err(wire::invalid_data("Invalid AIFF chunk length"));
+            }
+            output.write_all(&chunk)?;
+            remaining -= chunk.len() as u64;
+        }
+        Ok(())
+    }
+
+    fn recording_id(&self, id: &str) -> io::Result<RecordingId> {
+        if !self.supports_aiff_recording() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The receiver does not support AIFF recording",
+            ));
+        }
+        let id = RecordingId { id: id.into() };
+        id.validate()?;
+        Ok(id)
     }
 
     /// Read the loaded instrument's class ID and exposed VST3 parameter metadata and values.

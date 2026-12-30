@@ -16,7 +16,7 @@ use vst3_host::midi::{MidiChannel, MidiController, MidiEvent};
 use vst3_host::{Plugin, Vst3Host};
 
 use super::{
-    editor::Editor, recording::Recorder, schedule::Schedule, settings::Settings, ServeOptions,
+    editor::Editor, recording::Recordings, schedule::Schedule, settings::Settings, ServeOptions,
 };
 
 const BLOCK_FRAMES: usize = 128;
@@ -43,7 +43,7 @@ pub(super) struct OpenedAudio {
     pub(super) audio: Audio,
     pub(super) editor: Option<Editor>,
     pub(super) plugin: Arc<Mutex<Plugin>>,
-    pub(super) recorder: Option<Recorder>,
+    pub(super) recordings: Recordings,
     pub(super) clip_episodes: Arc<AtomicU64>,
 }
 
@@ -100,7 +100,6 @@ impl Audio {
         path: &Path,
         preset: Option<&Path>,
         options: &ServeOptions<'_>,
-        interactive: bool,
         output: &mut impl Write,
     ) -> Result<OpenedAudio, Box<dyn Error>> {
         let device = if options.choose_output {
@@ -189,7 +188,7 @@ impl Audio {
         let mut buffers = AudioBuffers::new(0, 2, BLOCK_FRAMES, rate);
         let mut run = None;
         let mut held = HeldMidi::default();
-        let (mut capture, recorder) = interactive.then(|| Recorder::new(sample_rate)).unzip();
+        let (mut capture, recordings) = Recordings::new(sample_rate);
         let mut output_clip = ClipMonitor::default();
         let clip_episodes = output_clip.episodes.clone();
         let mut render = move |output: &mut [f32]| {
@@ -227,9 +226,7 @@ impl Audio {
             move |output: &mut [f32], _| {
                 render(output);
                 output_clip.observe(output);
-                if let Some(capture) = &mut capture {
-                    capture.push(output);
-                }
+                capture.push(output);
             },
             move |error| {
                 // CPAL reports underruns and real-time/route notifications without
@@ -276,7 +273,7 @@ impl Audio {
             },
             editor,
             plugin,
-            recorder,
+            recordings,
             clip_episodes,
         })
     }

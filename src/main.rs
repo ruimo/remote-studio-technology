@@ -14,7 +14,7 @@ mod midi_file;
 mod preset;
 #[cfg(any(test, all(target_os = "macos", feature = "audio")))]
 mod preset_changes;
-#[cfg(all(target_os = "macos", feature = "audio"))]
+#[cfg(any(test, all(target_os = "macos", feature = "audio")))]
 mod recording;
 mod schedule;
 #[cfg(all(target_os = "macos", feature = "audio"))]
@@ -28,6 +28,7 @@ use std::error::Error;
 use std::io::{self, BufWriter, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::process::ExitCode;
 
 use remote_studio_technology::{
@@ -48,7 +49,12 @@ const USAGE: &str = "Usage: remote-studio timing-check <sample-rate-hz> <block-f
     remote-studio discover\n\
     List receivers advertised on the local network via mDNS/DNS-SD.\n\
     remote-studio play [host:port] <file.mid>\n\
-    Send a Standard MIDI File. With no address, discover a single receiver on the LAN.";
+    Send a Standard MIDI File.\n\
+    remote-studio record-start [host:port] <recording-id>\n\
+    Start recording the receiver's stereo output.\n\
+    remote-studio record-stop [host:port] <recording-id> <file.aif>\n\
+    Stop recording and download the AIFF. An existing output file is not replaced.\n\
+    With no address, discover a single receiver on the LAN.";
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 47131));
 
@@ -89,6 +95,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         [command, args @ ..] if command == "serve" => serve_command(args)?,
         [command] if command == "discover" => discovery::list()?,
         [command, args @ ..] if command == "play" => play_command(args)?,
+        [command, args @ ..] if command == "record-start" => record_start_command(args)?,
+        [command, args @ ..] if command == "record-stop" => record_stop_command(args)?,
         _ => return Err(USAGE.into()),
     }
     Ok(())
@@ -104,16 +112,60 @@ fn play_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     if skipped > 0 {
         eprintln!("remote-studio: skipped {skipped} unsupported MIDI messages");
     }
+    let client = connect_receiver(endpoint.map(String::as_str))?;
+    eprintln!("Connected to {}", client.receiver_name().escape_debug());
+    client.play(&events)?;
+    Ok(())
+}
+
+fn record_start_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let (endpoint, id) = match args {
+        [id] => (None, id),
+        [endpoint, id] => (Some(endpoint), id),
+        _ => return Err(USAGE.into()),
+    };
+    connect_receiver(endpoint.map(String::as_str))?.start_recording(id)?;
+    println!("Recording started: {id}");
+    Ok(())
+}
+
+fn record_stop_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let (endpoint, id, path) = match args {
+        [id, path] => (None, id, path),
+        [endpoint, id, path] => (Some(endpoint), id, path),
+        _ => return Err(USAGE.into()),
+    };
+    let path = Path::new(path);
+    if path.file_name().is_none() {
+        return Err("AIFF output path must include a file name".into());
+    }
+    match path.symlink_metadata() {
+        Ok(_) => return Err(format!("Output already exists: {}", path.display()).into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let parent = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    connect_receiver(endpoint.map(String::as_str))?.stop_recording(id, &mut output)?;
+    output
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    println!("Saved {}", path.display());
+    Ok(())
+}
+
+fn connect_receiver(endpoint: Option<&str>) -> Result<Client, Box<dyn Error>> {
     let client_name = "remote-studio-client";
     let client = if let Some(endpoint) = endpoint {
-        Client::connect(endpoint.as_str(), client_name)?
+        Client::connect(endpoint, client_name)?
     } else {
         let endpoints = discovery::find_receiver()?;
         Client::connect(endpoints.as_slice(), client_name)?
     };
-    eprintln!("Connected to {}", client.receiver_name().escape_debug());
-    client.play(&events)?;
-    Ok(())
+    Ok(client)
 }
 
 fn serve_command(args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -182,7 +234,6 @@ fn serve(
     use std::io::IsTerminal;
     use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
 
     // Keep the interactive output separate from process stdout and stderr:
     // native VST3 plug-ins can write directly to either descriptor.

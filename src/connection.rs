@@ -1,5 +1,6 @@
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use remote_studio_technology::protocol::{
@@ -47,6 +48,33 @@ impl Session {
     }
 }
 
+pub(super) fn send_recording(
+    output: &mut impl Write,
+    input: &mut impl Read,
+    byte_len: u64,
+    stopping: &AtomicBool,
+) -> io::Result<()> {
+    binary::write_frame(
+        output,
+        Message::RecordingStopped(binary::RecordingStopped { byte_len }),
+    )?;
+    let mut remaining = byte_len;
+    while remaining > 0 {
+        if stopping.load(Ordering::Relaxed) {
+            return Err(io::Error::other("Receiver is closing"));
+        }
+        let count = remaining.min(binary::RECORDING_CHUNK_BYTES as u64) as usize;
+        let mut data = vec![0; count];
+        input.read_exact(&mut data)?;
+        binary::write_frame(
+            output,
+            Message::RecordingChunk(binary::RecordingChunk { data }),
+        )?;
+        remaining -= count as u64;
+    }
+    Ok(())
+}
+
 fn read_binary(
     frames: &mut FrameReader,
     input: &mut impl BufRead,
@@ -72,6 +100,77 @@ mod tests {
         },
     };
     use std::net::TcpListener;
+
+    #[test]
+    fn downloads_a_recording_across_multiple_frames_and_retries_after_a_disconnect() {
+        use crate::recording::Recordings;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let receiver = std::thread::spawn(move || {
+            let (mut capture, mut recordings) = Recordings::new(48_000.try_into().unwrap());
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut session = Session::accept(&mut input, &mut stream, "Studio").unwrap();
+            let Message::StartRecording(id) = session.read_request(&mut input).unwrap() else {
+                panic!("Expected recording start");
+            };
+            assert_eq!(id.id, "take-01");
+            recordings.start_remote(id.id.clone()).unwrap();
+            capture.push(&[0.5, -0.5].repeat(12_000));
+            recordings.start_remote(id.id.clone()).unwrap(); // A retried start keeps the samples.
+            assert!(recordings.stop_remote("other-take").is_err());
+            binary::write_frame(&mut stream, Message::RecordingStarted(id.clone())).unwrap();
+            drop(input);
+            drop(stream);
+
+            for truncate in [true, false] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut input = BufReader::new(stream.try_clone().unwrap());
+                let mut session = Session::accept(&mut input, &mut stream, "Studio").unwrap();
+                assert_eq!(
+                    session.read_request(&mut input).unwrap(),
+                    Message::StopRecording(id.clone())
+                );
+                let mut file = recordings.stop_remote(&id.id).unwrap();
+                let byte_len = file.metadata().unwrap().len();
+                let stopping = AtomicBool::new(false);
+                if truncate {
+                    let mut incomplete = file.take(binary::RECORDING_CHUNK_BYTES as u64);
+                    assert_eq!(
+                        send_recording(&mut stream, &mut incomplete, byte_len, &stopping)
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::UnexpectedEof
+                    );
+                } else {
+                    send_recording(&mut stream, &mut file, byte_len, &stopping).unwrap();
+                }
+            }
+        });
+        let client = Client::connect(endpoint, "Sequencer").unwrap();
+        assert!(client.supports_aiff_recording());
+        client.start_recording("take-01").unwrap();
+
+        let mut incomplete = Vec::new();
+        let error = Client::connect(endpoint, "Sequencer")
+            .unwrap()
+            .stop_recording("take-01", &mut incomplete)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(incomplete.len(), binary::RECORDING_CHUNK_BYTES);
+
+        let mut output = Vec::new();
+        Client::connect(endpoint, "Sequencer")
+            .unwrap()
+            .stop_recording("take-01", &mut output)
+            .unwrap();
+        assert_eq!(&output[..4], b"FORM");
+        assert_eq!(&output[8..12], b"AIFF");
+        assert_eq!(&output[54..], &[0x40, 0, 0, 0xc0, 0, 0].repeat(12_000));
+        assert!(output.starts_with(&incomplete));
+        receiver.join().unwrap();
+    }
 
     #[test]
     fn sends_a_run_and_keeps_the_connection_alive_until_finished() {
@@ -194,6 +293,7 @@ mod tests {
                 name: "klavier".to_owned(),
                 vst3_presets: false,
                 vst3_preset_changes: false,
+                aiff_recording: false,
             }),
         )
         .unwrap();

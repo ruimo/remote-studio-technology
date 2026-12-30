@@ -1,13 +1,14 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crossterm::cursor::MoveToColumn;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType};
 
-use super::recording::{Recorder, Recording};
+use super::recording::Recordings;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const DEFAULT_PATH: &str = "recorded.aif";
@@ -16,7 +17,8 @@ const STOP_PROMPT: &str = "Stop recording: 'S'";
 const CLIP_WARNING: &str = "*** CLIP detected ***";
 
 pub(super) fn run(
-    recorder: Option<Recorder>,
+    recordings: &Mutex<Recordings>,
+    interactive: bool,
     clip_episodes: &AtomicU64,
     stopping: &AtomicBool,
     output: &mut impl Write,
@@ -25,28 +27,24 @@ pub(super) fn run(
         episodes: clip_episodes,
         reported: 0,
     };
-    let Some(mut recorder) = recorder else {
+    if !interactive {
         while !stopping.load(Ordering::Relaxed) {
             write_clip_warnings(output, clips.take_pending(), "\n")?;
             std::thread::sleep(POLL_INTERVAL);
         }
         return write_clip_warnings(output, clips.take_pending(), "\n");
-    };
+    }
 
     enable_raw_mode()?;
     let _raw_mode = RawMode;
-    let mut recording = None;
-    let result = controls(&mut recorder, &mut recording, &mut clips, stopping, output);
-    if let Some(recording) = recording {
-        save(&mut recorder, recording, output)?;
-    }
+    let result = controls(recordings, &mut clips, stopping, output);
+    save(recordings, output)?;
     write_clip_warnings(output, clips.take_pending(), "\r\n")?;
     result
 }
 
 fn controls(
-    recorder: &mut Recorder,
-    recording: &mut Option<Recording>,
+    recordings: &Mutex<Recordings>,
     clips: &mut ClipWarnings<'_>,
     stopping: &AtomicBool,
     output: &mut impl Write,
@@ -54,23 +52,20 @@ fn controls(
     status(output, RECORD_PROMPT)?;
     while !stopping.load(Ordering::Relaxed) {
         write_clip_warnings(output, clips.take_pending(), "\r\n")?;
-        if let Some(file) = recording.as_mut() {
-            if let Err(error) = recorder.drain(file) {
-                recorder.discard();
-                *recording = None;
-                recording_error(output, format_args!("AIFF recording failed: {error}"))?;
-                status(output, RECORD_PROMPT)?;
-            }
+        let failure = recordings.lock().unwrap().take_local_failure();
+        if let Some(error) = failure {
+            recording_error(output, format_args!("AIFF recording failed: {error}"))?;
+            status(output, RECORD_PROMPT)?;
         }
         let Some(key) = read_key(stopping)? else {
             continue;
         };
         match key.code {
-            KeyCode::Char('r' | 'R') if recording.is_none() => {
+            KeyCode::Char('r' | 'R') if !recordings.lock().unwrap().local_active() => {
                 while let Some(path) = read_path(clips, stopping, output)? {
-                    match recorder.start(&path) {
-                        Ok(file) => {
-                            *recording = Some(file);
+                    let result = recordings.lock().unwrap().start_local(&path);
+                    match result {
+                        Ok(()) => {
                             println!("Recording to {}", path.display());
                             status(output, format_args!("Recording to {}", path.display()))?;
                             status(output, STOP_PROMPT)?;
@@ -84,13 +79,13 @@ fn controls(
                         }
                     }
                 }
-                if recording.is_none() && !stopping.load(Ordering::Relaxed) {
+                if !recordings.lock().unwrap().local_active() && !stopping.load(Ordering::Relaxed) {
                     status(output, RECORD_PROMPT)?;
                 }
             }
             KeyCode::Char('s' | 'S') => {
-                if let Some(file) = recording.take() {
-                    save(recorder, file, output)?;
+                let stopped = save(recordings, output)?;
+                if stopped {
                     status(output, RECORD_PROMPT)?;
                 }
             }
@@ -169,14 +164,17 @@ fn read_key(stopping: &AtomicBool) -> io::Result<Option<KeyEvent>> {
     Ok(None)
 }
 
-fn save(recorder: &mut Recorder, recording: Recording, output: &mut impl Write) -> io::Result<()> {
-    match recorder.finish(recording) {
-        Ok(path) => {
+fn save(recordings: &Mutex<Recordings>, output: &mut impl Write) -> io::Result<bool> {
+    let result = recordings.lock().unwrap().stop_local();
+    match result {
+        Ok(Some(path)) => {
             println!("Saved {}", path.display());
-            status(output, format_args!("Saved {}", path.display()))
+            status(output, format_args!("Saved {}", path.display()))?;
         }
-        Err(error) => recording_error(output, format_args!("AIFF recording failed: {error}")),
+        Ok(None) => return Ok(false),
+        Err(error) => recording_error(output, format_args!("AIFF recording failed: {error}"))?,
     }
+    Ok(true)
 }
 
 fn recording_error(output: &mut impl Write, message: std::fmt::Arguments<'_>) -> io::Result<()> {

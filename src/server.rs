@@ -5,6 +5,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use remote_studio_technology::protocol::{
@@ -14,10 +15,11 @@ use remote_studio_technology::protocol::{
 };
 
 use super::audio::{Audio, OpenedAudio};
-use super::connection::Session;
+use super::connection::{send_recording, Session};
 use super::discovery::Discovery;
 use super::instrument::InstrumentRequest;
 use super::preset_changes::PresetChanges;
+use super::recording::Recordings;
 use super::{preset, terminal, ServeOptions};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -33,7 +35,7 @@ pub(super) fn serve(
     let receiver_name = name.unwrap_or("remote-studio-receiver");
     let interactive = io::stdin().is_terminal() && output.is_terminal();
     if !interactive {
-        eprintln!("remote-studio: recording controls require an interactive terminal");
+        eprintln!("remote-studio: local recording keys require an interactive terminal");
     }
     let (load_preset, save_preset) = match (preset_path, options.show_editor) {
         (Some(path), true) => {
@@ -55,9 +57,9 @@ pub(super) fn serve(
         mut audio,
         mut editor,
         plugin,
-        recorder,
+        recordings,
         clip_episodes,
-    } = Audio::open(plugin, load_preset, &options, interactive, output)?;
+    } = Audio::open(plugin, load_preset, &options, output)?;
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     let endpoint = listener.local_addr()?;
@@ -73,19 +75,43 @@ pub(super) fn serve(
     };
 
     let stopping = AtomicBool::new(false);
+    let recordings = Mutex::new(recordings);
     std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
         let stopping = &stopping;
+        let recordings = &recordings;
+        scope.spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                recordings.lock().unwrap().drain();
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        });
         let terminal_output = &mut *output;
         let terminal = scope.spawn(move || {
-            if let Err(error) = terminal::run(recorder, &clip_episodes, stopping, terminal_output) {
+            if let Err(error) = terminal::run(
+                recordings,
+                interactive,
+                &clip_episodes,
+                stopping,
+                terminal_output,
+            ) {
                 eprintln!("remote-studio: terminal: {error}");
             }
         });
         let (requests, controls) = mpsc::channel::<InstrumentRequest>();
         let listener_ref = &listener;
         let audio_ref = &mut audio;
-        let worker = scope
-            .spawn(move || serve_loop(listener_ref, audio_ref, stopping, receiver_name, &requests));
+        let worker = scope.spawn(move || {
+            serve_loop(
+                listener_ref,
+                &mut Server {
+                    audio: audio_ref,
+                    recordings,
+                    stopping,
+                    receiver_name,
+                    requests: &requests,
+                },
+            )
+        });
         let mut changes = PresetChanges::new();
         let editor_result = if let Some(editor) = &mut editor {
             editor.run(
@@ -131,20 +157,21 @@ pub(super) fn serve(
     Ok(())
 }
 
-fn serve_loop(
-    listener: &TcpListener,
-    audio: &mut Audio,
-    stopping: &AtomicBool,
-    receiver_name: &str,
-    requests: &Sender<InstrumentRequest>,
-) -> io::Result<()> {
-    while !stopping.load(Ordering::Relaxed) {
-        audio.check()?;
+struct Server<'a> {
+    audio: &'a mut Audio,
+    recordings: &'a Mutex<Recordings>,
+    stopping: &'a AtomicBool,
+    receiver_name: &'a str,
+    requests: &'a Sender<InstrumentRequest>,
+}
+
+fn serve_loop(listener: &TcpListener, server: &mut Server<'_>) -> io::Result<()> {
+    while !server.stopping.load(Ordering::Relaxed) {
+        server.audio.check()?;
         match listener.accept() {
             Ok((mut stream, peer)) => {
-                if let Err(error) =
-                    serve_client(&mut stream, audio, stopping, receiver_name, requests)
-                {
+                // Finish the whole session, including any AIFF transfer, before accepting again.
+                if let Err(error) = serve_client(&mut stream, server) {
                     eprintln!("remote-studio: {peer}: {error}");
                 }
             }
@@ -158,20 +185,14 @@ fn serve_loop(
     Ok(())
 }
 
-fn serve_client(
-    stream: &mut TcpStream,
-    audio: &mut Audio,
-    stopping: &AtomicBool,
-    receiver_name: &str,
-    requests: &Sender<InstrumentRequest>,
-) -> io::Result<()> {
+fn serve_client(stream: &mut TcpStream, server: &mut Server<'_>) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     stream.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
     let mut input = BufReader::new(stream.try_clone()?);
-    let mut session = Session::accept(&mut input, stream, receiver_name)?;
-    let result = serve_session(stream, &mut input, &mut session, audio, stopping, requests);
+    let mut session = Session::accept(&mut input, stream, server.receiver_name)?;
+    let result = serve_session(stream, &mut input, &mut session, server);
     if let Err(error) = &result {
         let _ = binary::write_frame(stream, Message::Error(error.to_string()));
     }
@@ -182,56 +203,70 @@ fn serve_session(
     stream: &mut TcpStream,
     input: &mut BufReader<TcpStream>,
     session: &mut Session,
-    audio: &mut Audio,
-    stopping: &AtomicBool,
-    requests: &Sender<InstrumentRequest>,
+    server: &mut Server<'_>,
 ) -> io::Result<()> {
     let request = session.read_request(input)?;
-    if stopping.load(Ordering::Relaxed) {
+    if server.stopping.load(Ordering::Relaxed) {
         return Err(io::Error::other("Receiver is closing"));
     }
     let (id, events) = match request {
+        Message::StartRecording(id) => {
+            id.validate()?;
+            server
+                .recordings
+                .lock()
+                .unwrap()
+                .start_remote(id.id.clone())?;
+            return binary::write_frame(stream, Message::RecordingStarted(id));
+        }
+        Message::StopRecording(id) => {
+            id.validate()?;
+            let mut file = server.recordings.lock().unwrap().stop_remote(&id.id)?;
+            let byte_len = file.metadata()?.len();
+            return send_recording(stream, &mut file, byte_len, server.stopping);
+        }
         Message::Play(play) => {
             if !play.expected_class_id.is_empty()
-                && !audio
+                && !server
+                    .audio
                     .class_id()
                     .eq_ignore_ascii_case(&play.expected_class_id)
             {
                 return Err(wire::invalid_data(format!(
                     "VST3_CLASS_MISMATCH expected={} connected={}",
                     play.expected_class_id,
-                    audio.class_id(),
+                    server.audio.class_id(),
                 )));
             }
             play.into_midi()?
         }
         Message::GetParameters(_) | Message::GetPreset(_) => {
-            return binary::write_frame(stream, request_instrument(requests, request)?);
+            return binary::write_frame(stream, request_instrument(server.requests, request)?);
         }
         Message::SetParameters(_) | Message::SetPreset(_) => {
-            let reply = request_instrument(requests, request)?;
-            audio.wait_for_next_block(stopping)?;
+            let reply = request_instrument(server.requests, request)?;
+            server.audio.wait_for_next_block(server.stopping)?;
             return binary::write_frame(stream, reply);
         }
         _ => {
             return Err(wire::invalid_data(
-                "Expected play, parameter, or preset request",
+                "Expected play, parameter, preset, or recording request",
             ))
         }
     };
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
 
-    let cancel = audio.start(id, events)?;
+    let cancel = server.audio.start(id, events)?;
     let id = RunId { run_id: id };
-    let result = wait_for_client(stream, input, session, audio, id, stopping);
+    let result = wait_for_client(stream, input, session, server.audio, id, server.stopping);
     if !matches!(result, Ok(true)) {
         // Stop, protocol error and disconnect all release the same run. Wait for
         // the audio callback to process the releases before accepting a new run.
         cancel.store(true, Ordering::Relaxed);
         let deadline = Instant::now() + TRANSFER_TIMEOUT;
-        while !audio.finished()? {
+        while !server.audio.finished()? {
             if Instant::now() >= deadline {
-                audio.fail();
+                server.audio.fail();
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "Audio did not acknowledge stop",

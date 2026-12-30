@@ -14,6 +14,7 @@ Remote instrument hosting with sample-accurate event scheduling.
 * **Write a sequencer in a language you know.** For example, generate a performance in Python, send the timed events before playback, and let RST handle when each note sounds. Taking longer to generate the events delays the start without changing the timing of chords and phrases.
 * **Fast playback processing in Rust.** The Rust receiver uses the audio clock to pass each event to the instrument at its scheduled sample position.
 * **Run the instrument on another Mac.** The receiving Mac runs the VST3 instrument and handles audio output. Try a different instrument or preset with the same performance, without setting up a DAW or a USB MIDI interface on the Mac.
+* **[Save the instrument sound with the song.](#save-the-instrument-sound-with-the-song)** A sequencer can store the remote instrument's `.vstpreset` alongside the performance data and restore it before playback.
 * **Start with a MIDI file.** Use the included `remote-studio play` command to try your setup with a MIDI file before connecting your own sequencer.
 
 What the receiver currently supports:
@@ -34,6 +35,14 @@ In live performance, it's important to hear each note as soon as you play it. A 
 ![A sequencer sends timestamped events over the network to RST, which runs the instrument plug-in.](images/rst-network.svg)
 
 The RST receiver takes in timestamped performance events over the network and schedules them using its own audio clock. Even if network arrival times vary, events with the same timestamp are passed to the instrument at the same sample position. The receiver hosts the instrument plug-in and plays audio through its own output device, so you don't need a separate DAW, USB MIDI interfaces, or any MIDI routing within the same PC or Mac.
+
+### Save the instrument sound with the song
+
+When you save a song, your sequencer can capture the sound of the VST3 instrument running on the receiving Mac and keep its `.vstpreset` data with the performance. When you reopen the song, the sequencer can send the stored preset back before playback, so you don't have to select and tweak the sound again on the Mac.
+
+![The sequencer captures the preset from the RST receiver and saves it with the song. When the song is reopened, the sequencer sends the preset back to the receiver before playback.](images/rst-song-preset.svg)
+
+The receiver must have the same VST3 instrument loaded, with any external resources it needs, such as sample libraries. See [Connect another client](#connect-another-client) for the Rust API.
 
 ## Install
 
@@ -124,6 +133,16 @@ When `serve` is running in a terminal, press **R** at `Record: 'R'`. If you open
 
 Recording captures the stereo audio sent to the output device, at that device's sample rate, as 24-bit PCM AIFF. It continues across playback requests until you stop it. If a file already exists at the chosen path, saving the recording replaces it.
 
+To record from a client, use the same recording ID for start and stop. The stop command downloads the AIFF to the client and does not overwrite an existing file.
+
+```sh
+remote-studio record-start studio-mac.local:47131 take-01
+remote-studio play studio-mac.local:47131 performance.mid
+remote-studio record-stop studio-mac.local:47131 take-01 performance.aif
+```
+
+Remote recording works when the receiver runs without a terminal. The receiver processes one connection at a time, so wait for playback to finish before sending `record-stop`, and wait for the download before opening another connection. If the download is interrupted, repeat `record-stop` with the same ID while the receiver still holds that result. It retains only the latest remote result and clears it on restart. Rust clients can use `Client::start_recording` and `Client::stop_recording` on successive connections.
+
 Receiver logs, including output from the VST3 plug-in, are appended to `remote-studio.log` in the current directory. Use `serve --log-file <path>` to change the location. Recording controls stay in the terminal even if you redirect standard output.
 
 ### Connect another client
@@ -178,6 +197,7 @@ Remote Studio Technology（RST）は、別のマシンにある音源をサン�
 * **使い慣れた言語でシーケンサーを書ける。** たとえば Python で演奏データを作り、再生前にまとめて送れば、発音のタイミングは RST に任せられます。演奏データの生成に時間がかかっても、再生が始まれば、和音やフレーズは指定したタイミングで鳴ります。
 * **Rust 製の受信機が演奏イベントを高速に処理する。** 受信側のオーディオクロックに合わせて、各イベントを指定のサンプル位置で音源に渡します。
 * **音源の処理は別の Mac に任せられる。** VST3 音源の動作とオーディオ出力は受信側が担当します。Mac 側に DAW や USB-MIDI インターフェイスを用意せず、同じ演奏データで音源やプリセットを変えて試せます。
+* **[音色を曲と一緒に保存できる。](#音色を曲と一緒に保存)** シーケンサーで、受信側の音色を `.vstpreset` として演奏データと一緒に保存し、再生前に復元できます。
 * **手持ちの MIDI ファイルですぐに試せる。** 付属の `remote-studio play` コマンドで、自作シーケンサーをつなぐ前に、別の Mac の音源で再生を試せます。
 
 現在の受信機は以下を実装しています。
@@ -198,6 +218,14 @@ MIDI ケーブルの通信速度は 31,250 bps です。USB にはより広い�
 ![シーケンサーがタイムスタンプ付きのイベントをネットワークで RST に送り、RST が音源プラグインを動かす。](images/rst-network.svg)
 
 RST の受信機はタイムスタンプが付いた演奏イベントをネットワーク経由で受け取って、受信側のオーディオクロックに合わせて再生します。ネットワークでの到着時刻にゆらぎがあっても、同じタイムスタンプのイベントは同じサンプル位置で音源に渡します。RST 受信機自身が音源プラグインを動かし、受信側のオーディオデバイスから音を出すので、外部 DAW や USB-MIDI インターフェイスは不要ですし、面倒な同一PC/Mac内でのMIDIのルーティングすら不要です。
+
+#### 音色を曲と一緒に保存
+
+曲を保存するときに、シーケンサーは受信側の Mac で動いている VST3 音源の音色を `.vstpreset` として取得し、演奏データと一緒に保存できます。曲を開き直したら、再生前に保存したプリセットを受信機へ送り返せるので、Mac 側で音色を選び直したり、設定をやり直したりする手間が省けます。
+
+![シーケンサーが RST 受信機からプリセットを取得して曲と一緒に保存し、曲を開き直したときに再生前に受信機へ送り返す。](images/rst-song-preset.svg)
+
+受信側では同じ VST3 音源を読み込んでおき、サンプルライブラリなど、その音源が使う外部リソースも用意してください。Rust API は「[他のクライアントから接続する](#他のクライアントから接続する)」を参照してください。
 
 ### インストール
 
@@ -287,6 +315,16 @@ remote-studio serve --editor \
 `serve` を実行しているターミナルに `Record: 'R'` と表示されたら **R** を押します。プラグインのウィンドウを開いている場合は、先に受信側のターミナルに切り替えてください。受信側での保存先を入力して Enter を押すと録音を開始します。何も入力せずに Enter を押すと、カレントディレクトリの `recorded.aif` が保存先になります。`Stop recording: 'S'` と表示されている間に **S** を押すと、録音を停止してファイルを保存します。その後は **R** で次の録音を始められます。
 
 デバイスへ送るステレオ音声を、出力デバイスと同じサンプルレートの 24 ビット PCM AIFF として記録します。演奏の再生が終わっても、停止するまで録音は続きます。保存先に既存のファイルがある場合は、録音の保存時に上書きします。
+
+クライアントから録音するには、開始と停止で同じ録音 ID を指定します。停止コマンドはクライアント側に `.aif` を保存し、既存ファイルは上書きしません。
+
+```sh
+remote-studio record-start studio-mac.local:47131 take-01
+remote-studio play studio-mac.local:47131 performance.mid
+remote-studio record-stop studio-mac.local:47131 take-01 performance.aif
+```
+
+受信機がターミナルなしで動いているときも録音できます。受信機は同時に 1 接続だけを処理するため、再生終了後に `record-stop` を送り、ダウンロードが終わってから次の接続を開きます。転送が途中で切れた場合は、同じ ID で `record-stop` を再実行できます。受信機が保持するのは直近のリモート録音の結果 1 件で、再起動すると消えます。Rust API では `Client::start_recording` と `Client::stop_recording` をそれぞれ順に開いた接続で呼び出します。
 
 VST3 プラグインの出力を含む受信側のログは、カレントディレクトリの `remote-studio.log` に追記されます。保存先は `serve --log-file <パス>` で変更できます。標準出力をリダイレクトしても、録音はターミナルで操作できます。
 

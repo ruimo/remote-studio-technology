@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="218" viewBox="0 0 800 218" role="img" aria-labelledby="title description">
+  <title id="title">Save the Instrument Sound with the Song</title>
+  <desc id="description">The sequencer captures the VST3 preset from the RST receiver and saves it with the performance data in the song. When the song is reopened, the sequencer sends the saved preset back to the receiver before playback.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#296093"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="216" rx="16" fill="#f5f8fc" stroke="#b9c9db"/>
+  <g stroke="#9bb2cd">
+    <rect x="24" y="60" width="224" height="134" rx="10" fill="#e1edfa"/>
+    <rect x="40" y="101" width="192" height="77" rx="8" fill="#fff"/>
+    <rect x="552" y="60" width="224" height="134" rx="10" fill="#e1edfa"/>
+    <rect x="568" y="101" width="192" height="77" rx="8" fill="#fff"/>
+  </g>
+  <g fill="none" stroke="#296093" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M552 108H249"/>
+    <path d="M248 167H551"/>
+  </g>
+
+  <g font-family="system-ui, sans-serif" text-anchor="middle">
+    <text x="400" y="36" fill="#142d47" font-size="20" font-weight="700">Save the Instrument Sound with the Song</text>
+    <g fill="#142d47" font-size="16" font-weight="700">
+      <text x="136" y="86">Sequencer</text>
+      <text x="664" y="86">RST Receiver (Mac)</text>
+      <text x="136" y="125">Song</text>
+      <text x="664" y="135">VST3 Instrument</text>
+    </g>
+    <g fill="#385370" font-size="14">
+      <text x="136" y="146">Performance data</text>
+      <text x="136" y="165">+ .vstpreset</text>
+      <text x="664" y="157">Current sound</text>
+    </g>
+    <g fill="#244d77" font-size="15">
+      <text x="400" y="96">1. Capture .vstpreset</text>
+      <text x="400" y="155">2. Restore before playback</text>
+    </g>
+  </g>
+</svg>
