@@ -57,6 +57,7 @@ pub fn hello(name: &str) -> Message {
         vst3_presets: false,
         vst3_preset_changes: false,
         aiff_recording: false,
+        output_levels: false,
     })
 }
 
@@ -67,6 +68,7 @@ pub fn receiver_hello(name: &str) -> Message {
         vst3_presets: true,
         vst3_preset_changes: true,
         aiff_recording: true,
+        output_levels: true,
     })
 }
 
@@ -222,6 +224,7 @@ impl Play {
             run_id,
             events: payloads,
             expected_class_id: String::new(),
+            report_output_levels: false,
         })
     }
 
@@ -273,6 +276,7 @@ mod tests {
                 vst3_presets: false,
                 vst3_preset_changes: false,
                 aiff_recording: false,
+                output_levels: false,
             })
         };
         for (version, expected) in [
@@ -352,6 +356,7 @@ mod tests {
             run_id: 1,
             events: vec![event.clone(); MAX_EVENTS + 1],
             expected_class_id: String::new(),
+            report_output_levels: false,
         };
         assert!(excessive
             .into_midi()
@@ -367,6 +372,7 @@ mod tests {
             run_id: 2,
             events: vec![event, earlier],
             expected_class_id: String::new(),
+            report_output_levels: false,
         };
         assert!(unsorted
             .into_midi()
@@ -385,6 +391,7 @@ mod tests {
                 payload: vec![0, 0x80, 0xff, 0, 1, 2, 3, 4],
             }],
             expected_class_id: String::new(),
+            report_output_levels: false,
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, Message::Play(play.clone())).unwrap();

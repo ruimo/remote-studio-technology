@@ -2,7 +2,7 @@
 
 [日本語](#日本語)
 
-The receiver processes one TCP connection at a time and one request per connection. It starts the next handshake only after the current connection closes, including after playback or an AIFF transfer. A waiting client can time out during its handshake. Connect to a receiver on a trusted network. The receiver chooses the instrument and audio device locally.
+The receiver accepts one request per TCP connection. Playback, instrument, and recording requests run one at a time, including AIFF transfers. The receiver can answer `get_output_level` on a separate connection while another request is active. Other requests can wait in a bounded queue and get an `error` if that queue is full or the request waits too long. Connect to a receiver on a trusted network. The receiver chooses the instrument and audio device locally.
 
 ## Version 3: Protocol Buffers
 
@@ -178,6 +178,15 @@ Type `0` is invalid. Additional types can define payloads of different sizes and
 
 The receiver sends `playing` with the run ID after validating and enqueueing the full request.
 
+### Stereo output levels
+
+Receivers that advertise `hello.output_levels = true` support these optional protocol 3 requests:
+
+- Send `get_output_level` on a new connection to read one `output_level`. This works before, during, and after playback, whether or not a recording is in progress.
+- Set `play.report_output_levels = true` to receive `output_level` updates on the playback connection between `playing` and `finished`. The receiver sends the latest newly completed window as available, about every 100 ms. A level update does not replace `ping` or `pong`.
+
+`left_peak` and `right_peak` are absolute sample peaks in the stereo signal sent to the output device. `1.0` is full scale; higher values are possible. Each window spans `max(1, floor(sample_rate / 10))` stereo frames. `end_frame` is the number of frames observed through that window since the receiver started its audio stream; a zero value means no window has completed. A repeated `end_frame` indicates the same window. The receiver keeps only the latest window and does not stop playback or recording based on level.
+
 ### VST3 parameters
 
 - Send `get_parameters` to receive `parameters`: the instrument's class ID and name, and its exposed parameter IDs, names, current normalized values, units, step counts, and read-only and automation flags. A step count of zero means continuous; `n > 0` means `n + 1` discrete positions.
@@ -214,7 +223,7 @@ When the receiver gets a `stop` with the same run ID, it discards pending events
 
 [English](#remote-studio-technology-wire-protocol)
 
-受信機は一度に TCP 接続 1 本を処理し、接続ごとに要求を 1 件受け付けます。再生や AIFF 転送など、現在の接続の処理が終わって接続を閉じてから次のハンドシェイクを始めます。待機中のクライアントではハンドシェイクがタイムアウトすることがあります。信頼できるネットワーク内で接続してください。音源とオーディオデバイスは受信側で選びます。
+受信機は TCP 接続ごとに要求を 1 件受け付けます。再生・音源設定・録音の要求（AIFF 転送を含む）は 1 件ずつ処理します。他の要求を処理中でも、別接続の `get_output_level` には応答できます。それ以外の要求は順番を待ち、待ち行列に空きがない場合や待機時間を超えた場合は `error` が返ります。信頼できるネットワーク内で接続してください。音源とオーディオデバイスは受信側で選びます。
 
 ### バージョン 3：Protocol Buffers
 
@@ -426,6 +435,15 @@ stateDiagram-v2
 種別 `0` は無効です。MIDI 2.0 UMP や音源のパラメータ変更など、種別ごとに異なる長さや形式のペイロードを定義できます。現在の受信機が再生できるのは種別 `1` のみです。未対応の種別や不正なペイロードを含む要求は、イベントを一つも再生キューに入れずに拒否します。スキーマを拡張するときは、既存の Protobuf フィールド番号と種別 ID を維持し、新しい意味を持つイベントには新しい種別 ID を割り当ててください。
 
 受信機は要求全体を検証して再生キューに入れた後、再生 ID 付きの `playing` を返します。
+
+#### ステレオ出力レベル
+
+`hello.output_levels = true` を返す受信機では、プロトコル 3 のオプション機能として出力レベルを取得できます。
+
+- 新しい接続で `get_output_level` を送ると、`output_level` を 1 件受け取れます。録音中かどうかにかかわらず、再生中も再生前後も取得できます。
+- `play.report_output_levels = true` を指定すると、再生用の接続で `playing` から `finished` まで、最新の測定結果が約 100 ms ごとに `output_level` で届きます。レベル通知は `ping` や `pong` の代わりにはなりません。
+
+`left_peak` と `right_peak` は、デバイスに送るステレオ出力の左右それぞれのサンプル絶対値の最大値です。`1.0` がフルスケールで、それを超える値もあります。測定区間は `max(1, floor(sample_rate / 10))` ステレオフレームです。`end_frame` は音声ストリーム開始から測定区間の末尾までのフレーム数で、`0` はまだ測定区間が完了していないことを示します。同じ `end_frame` は同じ測定結果です。受信機は最新の測定結果だけを保持し、レベルを基に再生や録音を停止することはありません。
 
 #### VST3 パラメータ
 

@@ -141,7 +141,9 @@ remote-studio play studio-mac.local:47131 performance.mid
 remote-studio record-stop studio-mac.local:47131 take-01 performance.aif
 ```
 
-Remote recording works when the receiver runs without a terminal. The receiver processes one connection at a time, so wait for playback to finish before sending `record-stop`, and wait for the download before opening another connection. If the download is interrupted, repeat `record-stop` with the same ID while the receiver still holds that result. It retains only the latest remote result and clears it on restart. Rust clients can use `Client::start_recording` and `Client::stop_recording` on successive connections.
+Remote recording works when the receiver runs without a terminal. Playback and recording requests are processed one at a time. Wait for playback to finish before sending `record-stop`, and wait for the download before starting another recording. If the download is interrupted, repeat `record-stop` with the same ID while the receiver still holds that result. It retains only the latest remote result and clears it on restart. Rust clients can use `Client::start_recording` and `Client::stop_recording` on successive connections.
+
+Use `remote-studio output-level [host:port]` or `Client::get_output_level()` on a separate connection to read the latest left and right output peaks during and after playback. If you want updates on the playback connection itself, use `Client::play_with_output_levels()`. The peaks are measured over about 100 ms, with `1.0` representing full scale. The client decides when to send `record-stop`.
 
 Receiver logs, including output from the VST3 plug-in, are appended to `remote-studio.log` in the current directory. Use `serve --log-file <path>` to change the location. Recording controls stay in the terminal even if you redirect standard output.
 
@@ -324,7 +326,9 @@ remote-studio play studio-mac.local:47131 performance.mid
 remote-studio record-stop studio-mac.local:47131 take-01 performance.aif
 ```
 
-受信機がターミナルなしで動いているときも録音できます。受信機は同時に 1 接続だけを処理するため、再生終了後に `record-stop` を送り、ダウンロードが終わってから次の接続を開きます。転送が途中で切れた場合は、同じ ID で `record-stop` を再実行できます。受信機が保持するのは直近のリモート録音の結果 1 件で、再起動すると消えます。Rust API では `Client::start_recording` と `Client::stop_recording` をそれぞれ順に開いた接続で呼び出します。
+受信機がターミナルなしで動いているときも録音できます。再生や録音の要求は 1 件ずつ処理されます。再生終了後に `record-stop` を送り、ダウンロードが終わってから次の録音を始めてください。転送が途中で切れた場合は、同じ ID で `record-stop` を再実行できます。受信機が保持するのは直近のリモート録音の結果 1 件で、再起動すると消えます。Rust API では `Client::start_recording` と `Client::stop_recording` をそれぞれ順に開いた接続で呼び出します。
+
+`remote-studio output-level [host:port]` または `Client::get_output_level()` を使えば、再生中も再生後も別接続から直近約 100 ms の左右の出力ピークを取得できます。再生用の接続で受け取る場合は `Client::play_with_output_levels()` を使います。`1.0` がフルスケールで、`record-stop` を送るタイミングはクライアントが決めます。
 
 VST3 プラグインの出力を含む受信側のログは、カレントディレクトリの `remote-studio.log` に追記されます。保存先は `serve --log-file <パス>` で変更できます。標準出力をリダイレクトしても、録音はターミナルで操作できます。
 

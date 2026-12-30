@@ -7,13 +7,16 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::{
     self as wire,
-    binary::{self, FrameReader, GetParameters, GetPreset, Message, Play, RecordingId, RunId},
+    binary::{
+        self, FrameReader, GetOutputLevel, GetParameters, GetPreset, Message, Play, RecordingId,
+        RunId,
+    },
     TRANSFER_TIMEOUT,
 };
 
 pub use crate::protocol::binary::{
-    ParameterInfo, ParameterValue, Parameters, PresetRevision, PresetSnapshot, SetParameters,
-    SetPreset,
+    OutputLevel, ParameterInfo, ParameterValue, Parameters, PresetRevision, PresetSnapshot,
+    SetParameters, SetPreset,
 };
 pub use crate::protocol::TimedEvent;
 
@@ -23,8 +26,9 @@ static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A connection to a receiver, ready to send one request.
 ///
-/// Open a new `Client` for each playback, parameter, preset, or recording request.
-/// The receiver handles one connection at a time, so finish one before opening the next.
+/// Open a new `Client` for each playback, output-level, parameter, preset, or recording request.
+/// Playback, instrument, and recording requests run one at a time. A separate
+/// output-level request can complete while any of those requests is active.
 /// `play` keeps its connection alive until the receiver reports completion.
 ///
 /// ```no_run
@@ -46,6 +50,7 @@ pub struct Client {
     supports_vst3_presets: bool,
     supports_vst3_preset_changes: bool,
     supports_aiff_recording: bool,
+    supports_output_levels: bool,
 }
 
 impl Client {
@@ -74,6 +79,7 @@ impl Client {
             matches!(&reply, Message::Hello(hello) if hello.vst3_preset_changes);
         let supports_aiff_recording =
             matches!(&reply, Message::Hello(hello) if hello.aiff_recording);
+        let supports_output_levels = matches!(&reply, Message::Hello(hello) if hello.output_levels);
         let receiver_name = binary::hello_name(reply)?;
         Ok(Self {
             stream,
@@ -83,6 +89,7 @@ impl Client {
             supports_vst3_presets,
             supports_vst3_preset_changes,
             supports_aiff_recording,
+            supports_output_levels,
         })
     }
 
@@ -104,6 +111,42 @@ impl Client {
     /// Whether the receiver supports starting and downloading AIFF recordings.
     pub fn supports_aiff_recording(&self) -> bool {
         self.supports_aiff_recording
+    }
+
+    /// Whether the receiver can report stereo output levels during and outside playback.
+    pub fn supports_output_levels(&self) -> bool {
+        self.supports_output_levels
+    }
+
+    /// Read the latest completed stereo peak window (about 100 ms).
+    ///
+    /// Open a separate connection for this request during playback. Levels are
+    /// also available after playback, including during the instrument's tail,
+    /// and do not require a recording. A zero `end_frame` means no window has
+    /// completed yet. Equal `end_frame`s on successive requests denote the same
+    /// window.
+    pub fn get_output_level(mut self) -> io::Result<OutputLevel> {
+        self.require_output_levels()?;
+        binary::write_frame(&mut self.stream, Message::GetOutputLevel(GetOutputLevel {}))?;
+        match read_reply(
+            &mut self.frames,
+            &mut self.input,
+            Instant::now() + TRANSFER_TIMEOUT,
+            binary::MAX_CONTROL_BYTES,
+        )? {
+            Message::OutputLevel(level) => validate_output_level(level),
+            reply => Err(remote_error(reply)),
+        }
+    }
+
+    fn require_output_levels(&self) -> io::Result<()> {
+        if !self.supports_output_levels() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The receiver does not report output levels",
+            ));
+        }
+        Ok(())
     }
 
     /// Start recording the receiver's stereo output under a caller-chosen ID.
@@ -294,10 +337,34 @@ impl Client {
     /// Supply at least one event in timestamp order. Timestamps are measured
     /// in microseconds from playback start. The receiver supports Note On,
     /// Note Off, and Control Change.
-    pub fn play(mut self, events: &[TimedEvent]) -> io::Result<()> {
+    pub fn play(self, events: &[TimedEvent]) -> io::Result<()> {
+        self.play_inner(events, None)
+    }
+
+    /// Play MIDI and call `on_level` for stereo output peak reports on the playback connection.
+    ///
+    /// The receiver sends the latest completed window when available, about
+    /// every 100 ms. Keep the callback short so playback heartbeats can
+    /// continue. Poll [`Self::get_output_level`] on a new connection after this
+    /// method returns to measure the tail.
+    pub fn play_with_output_levels(
+        self,
+        events: &[TimedEvent],
+        mut on_level: impl FnMut(OutputLevel),
+    ) -> io::Result<()> {
+        self.require_output_levels()?;
+        self.play_inner(events, Some(&mut on_level))
+    }
+
+    fn play_inner(
+        mut self,
+        events: &[TimedEvent],
+        on_level: Option<&mut dyn FnMut(OutputLevel)>,
+    ) -> io::Result<()> {
         let run_id = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
         let id = RunId { run_id };
-        let request = Play::from_midi(run_id, events)?;
+        let mut request = Play::from_midi(run_id, events)?;
+        request.report_output_levels = on_level.is_some();
         binary::write_frame(&mut self.stream, Message::Play(request))?;
 
         let deadline = Instant::now() + TRANSFER_TIMEOUT;
@@ -312,10 +379,15 @@ impl Client {
         }
         // Play::from_midi has validated that the event list is nonempty.
         let duration = Duration::from_micros(events.last().unwrap().timestamp_us);
-        self.wait_for_finish(id, duration)
+        self.wait_for_finish(id, duration, on_level)
     }
 
-    fn wait_for_finish(&mut self, id: RunId, duration: Duration) -> io::Result<()> {
+    fn wait_for_finish(
+        &mut self,
+        id: RunId,
+        duration: Duration,
+        mut on_level: Option<&mut dyn FnMut(OutputLevel)>,
+    ) -> io::Result<()> {
         let now = Instant::now();
         let deadline = now + duration + TRANSFER_TIMEOUT;
         let mut heartbeat_deadline = now + TRANSFER_TIMEOUT;
@@ -329,6 +401,12 @@ impl Client {
                 Ok(Message::Finished(run)) if run == id => return Ok(()),
                 Ok(Message::Pong(run)) if run == id => {
                     heartbeat_deadline = Instant::now() + TRANSFER_TIMEOUT
+                }
+                Ok(Message::OutputLevel(level)) => {
+                    let Some(callback) = &mut on_level else {
+                        return Err(wire::invalid_data("Unexpected stereo output level"));
+                    };
+                    callback(validate_output_level(level)?);
                 }
                 Ok(reply) => return Err(remote_error(reply)),
                 Err(error) if wire::timed_out(&error) => {}
@@ -347,6 +425,17 @@ impl Client {
             }
         }
     }
+}
+
+fn validate_output_level(level: OutputLevel) -> io::Result<OutputLevel> {
+    if level.sample_rate == 0
+        || ![level.left_peak, level.right_peak]
+            .into_iter()
+            .all(|peak| peak.is_finite() && peak >= 0.0)
+    {
+        return Err(wire::invalid_data("Invalid stereo output level"));
+    }
+    Ok(level)
 }
 
 /// Result of checking for settled plug-in edits.

@@ -1,14 +1,19 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::Mutex;
+use std::thread::{self, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use remote_studio_technology::protocol::{
-    binary::{self, FrameReader, Message},
+    binary::{self, FrameReader, Message, OutputLevel},
     timed_out, TRANSFER_TIMEOUT,
 };
 
 const BINARY_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const MAX_REQUEST_READERS: usize = 4;
 
 pub(super) struct Session(FrameReader);
 
@@ -45,6 +50,160 @@ impl Session {
         deadline: Instant,
     ) -> io::Result<Message> {
         self.0.read(input, deadline, binary::MAX_CONTROL_BYTES)
+    }
+}
+
+struct Connection {
+    stream: TcpStream,
+    input: BufReader<TcpStream>,
+    session: Session,
+    peer: SocketAddr,
+}
+
+impl Connection {
+    fn accept(mut stream: TcpStream, peer: SocketAddr, receiver_name: &str) -> io::Result<Self> {
+        stream.set_nonblocking(false)?;
+        stream.set_nodelay(true)?;
+        stream.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
+        let mut input = BufReader::new(stream.try_clone()?);
+        let session = Session::accept(&mut input, &mut stream, receiver_name)?;
+        Ok(Self {
+            stream,
+            input,
+            session,
+            peer,
+        })
+    }
+
+    fn report_error(&mut self, error: io::Error) {
+        eprintln!("remote-studio: {}: {error}", self.peer);
+        let _ = binary::write_frame(&mut self.stream, Message::Error(error.to_string()));
+    }
+}
+
+pub(super) struct PendingRequest {
+    connection: Connection,
+    message: Message,
+    deadline: Instant,
+}
+
+impl PendingRequest {
+    pub(super) fn handle(
+        self,
+        handle: impl FnOnce(
+            &mut TcpStream,
+            &mut BufReader<TcpStream>,
+            &mut Session,
+            Message,
+        ) -> io::Result<()>,
+    ) {
+        let Self {
+            mut connection,
+            message,
+            deadline,
+        } = self;
+        // Do not apply changes from requests that timed out while waiting in line.
+        let result = if Instant::now() >= deadline {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Receiver request timed out waiting its turn",
+            ))
+        } else {
+            handle(
+                &mut connection.stream,
+                &mut connection.input,
+                &mut connection.session,
+                message,
+            )
+        };
+        if let Err(error) = result {
+            connection.report_error(error);
+        }
+    }
+}
+
+pub(super) fn accept_requests(
+    listener: &TcpListener,
+    receiver_name: &str,
+    output_level: &Mutex<OutputLevel>,
+    pending: SyncSender<PendingRequest>,
+    stopping: &AtomicBool,
+) -> io::Result<()> {
+    thread::scope(|scope| {
+        let mut readers = Vec::<ScopedJoinHandle<'_, ()>>::new();
+        while !stopping.load(Ordering::Relaxed) {
+            readers.retain(|reader| !reader.is_finished());
+            if readers.len() >= MAX_REQUEST_READERS {
+                thread::sleep(ACCEPT_POLL_INTERVAL);
+                continue;
+            }
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    let pending = &pending;
+                    readers.push(scope.spawn(move || {
+                        let mut connection = match Connection::accept(stream, peer, receiver_name) {
+                            Ok(connection) => connection,
+                            Err(error) => {
+                                eprintln!("remote-studio: {peer}: {error}");
+                                return;
+                            }
+                        };
+                        match connection.session.read_request(&mut connection.input) {
+                            Ok(message) if !stopping.load(Ordering::Relaxed) => {
+                                route_request(connection, message, output_level, pending);
+                            }
+                            Ok(_) => {
+                                connection.report_error(io::Error::other("Receiver is closing"))
+                            }
+                            Err(error) => connection.report_error(error),
+                        }
+                    }));
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(ACCEPT_POLL_INTERVAL);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    })
+}
+
+fn route_request(
+    mut connection: Connection,
+    message: Message,
+    output_level: &Mutex<OutputLevel>,
+    pending: &SyncSender<PendingRequest>,
+) {
+    if matches!(message, Message::GetOutputLevel(_)) {
+        let level = *output_level.lock().unwrap();
+        if let Err(error) = binary::write_frame(&mut connection.stream, Message::OutputLevel(level))
+        {
+            connection.report_error(error);
+        }
+        return;
+    }
+
+    // Waiting for playback or an AIFF transfer belongs to the serial worker,
+    // not to a connection reader that could otherwise answer a level request.
+    let request = PendingRequest {
+        connection,
+        message,
+        deadline: Instant::now() + TRANSFER_TIMEOUT,
+    };
+    match pending.try_send(request) {
+        Ok(()) => {}
+        Err(TrySendError::Full(mut request)) => {
+            request
+                .connection
+                .report_error(io::Error::other("Receiver is busy"));
+        }
+        Err(TrySendError::Disconnected(mut request)) => {
+            request
+                .connection
+                .report_error(io::Error::other("Receiver is closing"));
+        }
     }
 }
 
@@ -95,11 +254,85 @@ mod tests {
     use remote_studio_technology::{
         client::{Client, ParameterInfo, ParameterValue, Parameters, SetParameters},
         protocol::{
-            binary::{ParametersSet, RunId},
+            binary::{OutputLevel, ParametersSet, RunId},
             TimedEvent,
         },
     };
     use std::net::TcpListener;
+
+    #[test]
+    fn answers_separate_level_queries_while_playback_is_active() {
+        struct StopListener<'a>(&'a AtomicBool);
+
+        impl Drop for StopListener<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let level = OutputLevel {
+            left_peak: 0.625,
+            right_peak: 0.25,
+            end_frame: 4_800,
+            sample_rate: 48_000,
+        };
+        let output_level = Mutex::new(level);
+        let stopping = AtomicBool::new(false);
+        let (pending, incoming) = std::sync::mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let stop = StopListener(&stopping);
+            let acceptor = scope
+                .spawn(|| accept_requests(&listener, "Studio", &output_level, pending, &stopping));
+            let client = scope.spawn(|| {
+                Client::connect(endpoint, "Sequencer")
+                    .unwrap()
+                    .play(&[TimedEvent {
+                        timestamp_us: 0,
+                        midi: [0x90, 60, 96],
+                    }])
+                    .unwrap()
+            });
+            let request = incoming.recv_timeout(TRANSFER_TIMEOUT).unwrap();
+            let (started, playing) = std::sync::mpsc::channel();
+            let (finish, wait_for_finish) = std::sync::mpsc::channel();
+            let playback = scope.spawn(move || {
+                request.handle(|stream, _, _, message| {
+                    let Message::Play(play) = message else {
+                        panic!("Expected play request");
+                    };
+                    let id = RunId {
+                        run_id: play.run_id,
+                    };
+                    binary::write_frame(stream, Message::Playing(id))?;
+                    started.send(()).unwrap();
+                    wait_for_finish.recv_timeout(TRANSFER_TIMEOUT).unwrap();
+                    binary::write_frame(stream, Message::Finished(id))
+                });
+            });
+            playing.recv_timeout(TRANSFER_TIMEOUT).unwrap();
+
+            for _ in 0..2 {
+                let received = Client::connect(endpoint, "Meter")
+                    .unwrap()
+                    .get_output_level()
+                    .unwrap();
+                assert_eq!(received, level);
+            }
+            assert!(!playback.is_finished());
+            assert!(matches!(
+                incoming.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ));
+            finish.send(()).unwrap();
+            client.join().unwrap();
+            playback.join().unwrap();
+            drop(stop);
+            acceptor.join().unwrap().unwrap();
+        });
+    }
 
     #[test]
     fn downloads_a_recording_across_multiple_frames_and_retries_after_a_disconnect() {
@@ -188,6 +421,7 @@ mod tests {
             let Message::Play(play) = session.read_request(&mut input).unwrap() else {
                 panic!("Expected play request");
             };
+            assert!(!play.report_output_levels);
             let (run_id, received) = play.into_midi().unwrap();
             assert_eq!(received, events);
             let id = RunId { run_id };
@@ -208,6 +442,69 @@ mod tests {
         let client = Client::connect(endpoint.as_str(), "Klavier").unwrap();
         assert_eq!(client.receiver_name(), name);
         client.play(&events).unwrap();
+        receiver.join().unwrap();
+    }
+
+    #[test]
+    fn receives_output_levels_during_playback_and_polls_for_the_tail() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let during = OutputLevel {
+            left_peak: 1.1,
+            right_peak: 0.5,
+            end_frame: 4_800,
+            sample_rate: 48_000,
+        };
+        let tail = OutputLevel {
+            left_peak: 0.1,
+            right_peak: 0.05,
+            end_frame: 9_600,
+            ..during
+        };
+        let receiver = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut session = Session::accept(&mut input, &mut stream, "Studio").unwrap();
+            let Message::Play(play) = session.read_request(&mut input).unwrap() else {
+                panic!("Expected play request");
+            };
+            assert!(play.report_output_levels);
+            let id = RunId {
+                run_id: play.run_id,
+            };
+            binary::write_frame(&mut stream, Message::Playing(id)).unwrap();
+            binary::write_frame(&mut stream, Message::OutputLevel(during)).unwrap();
+            binary::write_frame(&mut stream, Message::Finished(id)).unwrap();
+            drop(input);
+            drop(stream);
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut session = Session::accept(&mut input, &mut stream, "Studio").unwrap();
+            assert!(matches!(
+                session.read_request(&mut input).unwrap(),
+                Message::GetOutputLevel(_)
+            ));
+            binary::write_frame(&mut stream, Message::OutputLevel(tail)).unwrap();
+        });
+        let client = Client::connect(endpoint, "Sequencer").unwrap();
+        assert!(client.supports_output_levels());
+        let mut received = Vec::new();
+        client
+            .play_with_output_levels(
+                &[TimedEvent {
+                    timestamp_us: 0,
+                    midi: [0x90, 60, 96],
+                }],
+                |level| received.push(level),
+            )
+            .unwrap();
+        assert_eq!(received, [during]);
+        let received_tail = Client::connect(endpoint, "Sequencer")
+            .unwrap()
+            .get_output_level()
+            .unwrap();
+        assert_eq!(received_tail, tail);
         receiver.join().unwrap();
     }
 
@@ -294,6 +591,7 @@ mod tests {
                 vst3_presets: false,
                 vst3_preset_changes: false,
                 aiff_recording: false,
+                output_levels: false,
             }),
         )
         .unwrap();

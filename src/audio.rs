@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use remote_studio_technology::protocol::{TimedEvent, TRANSFER_TIMEOUT};
+use remote_studio_technology::protocol::{binary::OutputLevel, TimedEvent, TRANSFER_TIMEOUT};
 use rtrb::{Consumer, Producer, RingBuffer};
 use vst3_host::audio::{AudioBuffers, BusDirection, MediaType};
 use vst3_host::midi::{MidiChannel, MidiController, MidiEvent};
 use vst3_host::{Plugin, Vst3Host};
 
 use super::{
-    editor::Editor, recording::Recordings, schedule::Schedule, settings::Settings, ServeOptions,
+    editor::Editor, output_meter::OutputMeter, recording::Recordings, schedule::Schedule,
+    settings::Settings, ServeOptions,
 };
 
 const BLOCK_FRAMES: usize = 128;
@@ -32,6 +33,7 @@ pub(super) struct Audio {
     pending: Producer<Run>,
     completed: Consumer<Run>,
     processed_blocks: Arc<AtomicU64>,
+    output_level: Arc<Mutex<OutputLevel>>,
     failed: Arc<AtomicBool>,
     errors: Receiver<AudioError>,
     failure: Option<String>,
@@ -189,6 +191,7 @@ impl Audio {
         let mut run = None;
         let mut held = HeldMidi::default();
         let (mut capture, recordings) = Recordings::new(sample_rate);
+        let (mut meter, output_level) = OutputMeter::new(sample_rate);
         let mut output_clip = ClipMonitor::default();
         let clip_episodes = output_clip.episodes.clone();
         let mut render = move |output: &mut [f32]| {
@@ -226,6 +229,7 @@ impl Audio {
             move |output: &mut [f32], _| {
                 render(output);
                 output_clip.observe(output);
+                meter.observe(output);
                 capture.push(output);
             },
             move |error| {
@@ -265,6 +269,7 @@ impl Audio {
                 pending,
                 completed,
                 processed_blocks,
+                output_level,
                 failed,
                 errors,
                 failure: None,
@@ -280,6 +285,14 @@ impl Audio {
 
     pub(super) fn class_id(&self) -> &str {
         &self.class_id
+    }
+
+    pub(super) fn output_level(&self) -> OutputLevel {
+        *self.output_level.lock().unwrap()
+    }
+
+    pub(super) fn output_level_reader(&self) -> Arc<Mutex<OutputLevel>> {
+        self.output_level.clone()
     }
 
     pub(super) fn start(

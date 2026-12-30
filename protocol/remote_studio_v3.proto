@@ -28,6 +28,8 @@ message Frame {
     RecordingId stop_recording = 20;
     RecordingStopped recording_stopped = 21;
     RecordingChunk recording_chunk = 22;
+    GetOutputLevel get_output_level = 23;
+    OutputLevel output_level = 24;
   }
 }
 
@@ -41,6 +43,8 @@ message Hello {
   bool vst3_preset_changes = 4;
   // Set by receivers that support remote AIFF recording.
   bool aiff_recording = 5;
+  // Set by receivers that support GetOutputLevel and playback level reports.
+  bool output_levels = 6;
 }
 
 message Play {
@@ -48,6 +52,8 @@ message Play {
   repeated Event events = 2;
   // When present, reject playback if a different instrument is currently loaded.
   string expected_class_id = 3;
+  // Send OutputLevel updates between Playing and Finished on this connection.
+  bool report_output_levels = 4;
 }
 
 message Event {
@@ -136,4 +142,15 @@ message RecordingStopped {
 
 message RecordingChunk {
   bytes data = 1;
+}
+
+message GetOutputLevel {}
+
+message OutputLevel {
+  // Per-channel absolute sample peaks. 1.0 is full scale; peaks can exceed it.
+  float left_peak = 1;
+  float right_peak = 2;
+  // Number of frames observed through this window, or 0 before the first window.
+  uint64 end_frame = 3;
+  uint32 sample_rate = 4;
 }

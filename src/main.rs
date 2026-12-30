@@ -10,6 +10,8 @@ mod editor;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod instrument;
 mod midi_file;
+#[cfg(any(test, all(target_os = "macos", feature = "audio")))]
+mod output_meter;
 #[cfg(all(target_os = "macos", feature = "audio"))]
 mod preset;
 #[cfg(any(test, all(target_os = "macos", feature = "audio")))]
@@ -50,6 +52,8 @@ const USAGE: &str = "Usage: remote-studio timing-check <sample-rate-hz> <block-f
     List receivers advertised on the local network via mDNS/DNS-SD.\n\
     remote-studio play [host:port] <file.mid>\n\
     Send a Standard MIDI File.\n\
+    remote-studio output-level [host:port]\n\
+    Read the receiver's latest stereo output peaks.\n\
     remote-studio record-start [host:port] <recording-id>\n\
     Start recording the receiver's stereo output.\n\
     remote-studio record-stop [host:port] <recording-id> <file.aif>\n\
@@ -95,6 +99,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         [command, args @ ..] if command == "serve" => serve_command(args)?,
         [command] if command == "discover" => discovery::list()?,
         [command, args @ ..] if command == "play" => play_command(args)?,
+        [command, args @ ..] if command == "output-level" => output_level_command(args)?,
         [command, args @ ..] if command == "record-start" => record_start_command(args)?,
         [command, args @ ..] if command == "record-stop" => record_stop_command(args)?,
         _ => return Err(USAGE.into()),
@@ -126,6 +131,20 @@ fn record_start_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     };
     connect_receiver(endpoint.map(String::as_str))?.start_recording(id)?;
     println!("Recording started: {id}");
+    Ok(())
+}
+
+fn output_level_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let endpoint = match args {
+        [] => None,
+        [endpoint] => Some(endpoint.as_str()),
+        _ => return Err(USAGE.into()),
+    };
+    let level = connect_receiver(endpoint)?.get_output_level()?;
+    println!(
+        "left_peak={} right_peak={} end_frame={} sample_rate={}",
+        level.left_peak, level.right_peak, level.end_frame, level.sample_rate
+    );
     Ok(())
 }
 
