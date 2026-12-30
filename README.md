@@ -153,7 +153,7 @@ For a Rust sequencer, add `remote-studio-technology` as a dependency from crates
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.7.0", default-features = false }
+remote-studio-technology = { version = "0.8.0", default-features = false }
 ```
 
 To use a local checkout, replace the `version` field with `path = "../remote-studio-technology"`, adjusted relative to your `Cargo.toml`.
@@ -338,7 +338,7 @@ Rust 製シーケンサーからは、crates.io の `remote-studio-technology` �
 
 ```toml
 [dependencies]
-remote-studio-technology = { version = "0.7.0", default-features = false }
+remote-studio-technology = { version = "0.8.0", default-features = false }
 ```
 
 ローカルのチェックアウトを使う場合は、`version` の指定を `path = "../remote-studio-technology"` に置き換えます。パスは利用側の `Cargo.toml` からの相対パスです。
